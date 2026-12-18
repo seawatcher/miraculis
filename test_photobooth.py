@@ -69,9 +69,9 @@ class TestPhotobooth(unittest.TestCase):
 
     def test_screen_resolution_defaults(self):
         """Verify resolution detection and fallback handling."""
-        # Non-existent device should return fallback defaults
+        # Non-existent device should return fallback defaults (1280, 720)
         w_dummy, h_dummy = detect_screen_resolution("/dev/fb99")
-        self.assertEqual((w_dummy, h_dummy), (480, 320))
+        self.assertEqual((w_dummy, h_dummy), (1280, 720))
 
         # Real or simulated devices should return valid positive dimensions
         w0, h0 = detect_screen_resolution("/dev/fb0")

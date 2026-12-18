@@ -4,20 +4,19 @@ Raspberry Pi 4 Photobooth Script
 Hardware:
   - Raspberry Pi 4
   - FNK0056B Sony IMX219 Camera Module
-  - Pushbutton connected to GPIO (default: Pin 13 / GPIO 27, or Pin 11 / GPIO 17 if touch disabled) and GND
-  - Display: LCD HAT (/dev/fb1 or /dev/fb0) or HDMI (/dev/fb0)
+  - Pushbutton connected to GPIO 27 (Pin 13) and GND (Pin 14)
+  - Display: LCD HAT (/dev/fb0, 480x320) or HDMI (/dev/fb1, 1280x720)
   - Direct Framebuffer Rendering (RGB565 / BGRX) + fbi fallback
-  - Touchscreen trigger (tap screen on LCD HAT to take a photo)
   - Optional: USB Thermal Printer (ESC/POS)
 
-Workflow on Button Press / Screen Tap:
+Workflow on Button Press:
   1. Capture photo from IMX219 camera and save to /mnt/usb/<timestamp>.jpeg
      (Also copies to /home/pi/photobooth for easy access)
   2. Display the captured photo on LCD/HDMI for 15 seconds
   3. Clear LCD screen
   4. Generate and display QR code (linking to download URL) for 15 seconds
      (Prints ticket if thermal printer is connected)
-  5. Display 3 random numbers between 1 and 90 until next button press
+  5. Display 3 random numbers between 1 and 90 and WAIT for next button press
 """
 
 import os
@@ -85,24 +84,26 @@ except (ImportError, Exception) as e:
 # ---------------------------------------------------------
 # Global Configuration & Defaults
 # ---------------------------------------------------------
+# Physical pin mapping for Raspberry Pi 40-pin header
 GPIO_PIN_MAP = {
-    17: 11,  # Note: often claimed by LCD HAT Touch IRQ (TP_IRQ)
-    27: 13,  # Recommended: adjacent to Pin 14 GND!
-    22: 15,
-    23: 16,
+    17: 11,  # Note: Reserved by LCD HAT Touch IRQ (TP_IRQ)!
+    27: 13,  # RECOMMENDED: Free and adjacent to Pin 14 GND!
+    22: 15,  # Free
+    23: 16,  # Free
     24: 18,
-    25: 22,
-    26: 37,
-    5:  29,
-    6:  31,
-    13: 33,
-    19: 35,
-    16: 36,
-    20: 38,
-    21: 40
+    25: 22,  # LCD D/C
+    26: 37,  # Free
+    5:  29,  # Free
+    6:  31,  # Free
+    13: 33,  # Free
+    19: 35,  # Free
+    16: 36,  # Free
+    20: 38,  # Free
+    21: 40   # Free
 }
 
-BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 17))
+# Preferred button pin (default: 27, recommended for LCD HAT compatibility)
+BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 27))
 USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb")
 
 # Local storage directories
@@ -134,7 +135,7 @@ logger = logging.getLogger("Photobooth")
 
 
 # ---------------------------------------------------------
-# Display Selection & Resolution Detection
+# Display Selection & Framebuffer Auto-Detection
 # ---------------------------------------------------------
 def detect_screen_resolution(fb_dev):
     """Detects resolution from sysfs or uses appropriate defaults based on selected display."""
@@ -149,66 +150,82 @@ def detect_screen_resolution(fb_dev):
         if os.path.exists(sys_path):
             with open(sys_path, "r") as f:
                 w, h = f.read().strip().split(",")
-                logger.info(f"Detected native resolution for {fb_dev}: {w}x{h}")
                 return int(w), int(h)
     except Exception:
         pass
 
     if fb_dev == "/dev/fb0":
-        return 1920, 1080
-    return 480, 320
+        return 480, 320    # Standard 3.5" LCD HAT default
+    return 1280, 720       # Standard HDMI default
+
+
+def get_display_devices():
+    """
+    Intelligently identifies which framebuffer device corresponds to the LCD HAT
+    and which corresponds to the HDMI monitor by checking their actual hardware resolutions.
+    - LCD HAT: Typically 480x320 or width <= 800.
+    - HDMI Monitor: Typically 1280x720, 1920x1080 or width > 800.
+    """
+    res0 = detect_screen_resolution("/dev/fb0") if os.path.exists("/dev/fb0") else (0, 0)
+    res1 = detect_screen_resolution("/dev/fb1") if os.path.exists("/dev/fb1") else (0, 0)
+
+    # Check if fb0 is the smaller LCD HAT display
+    if res0[0] > 0 and res0[0] <= 800:
+        hat_dev = "/dev/fb0"
+        hdmi_dev = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
+    elif res1[0] > 0 and res1[0] <= 800:
+        hat_dev = "/dev/fb1"
+        hdmi_dev = "/dev/fb0"
+    elif os.path.exists("/dev/fb1"):
+        hat_dev = "/dev/fb0"
+        hdmi_dev = "/dev/fb1"
+    else:
+        hat_dev = "/dev/fb0"
+        hdmi_dev = "/dev/fb0"
+
+    return hat_dev, hdmi_dev
 
 
 def select_display_device():
     """
-    Prompts the user to choose between LCD HAT and HDMI.
-    Auto-detects whether the HAT is on fb1 or fb0 based on resolution.
+    Prompts user to select display output, showing the detected hardware resolutions.
     """
     env_device = os.environ.get("FB_DEVICE")
     if env_device:
         logger.info(f"Using display device from environment variable: {env_device}")
         return env_device
 
-    # Find which framebuffer is likely the LCD HAT and which is HDMI
-    fb0_res = detect_screen_resolution("/dev/fb0") if os.path.exists("/dev/fb0") else (0, 0)
-    fb1_res = detect_screen_resolution("/dev/fb1") if os.path.exists("/dev/fb1") else (0, 0)
-
-    # If fb0 has typical HAT resolution (<= 800 width, like 480x320)
-    if fb0_res[0] > 0 and fb0_res[0] <= 800:
-        hat_dev = "/dev/fb0"
-        hdmi_dev = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
-    elif os.path.exists("/dev/fb1"):
-        hat_dev = "/dev/fb1"
-        hdmi_dev = "/dev/fb0"
-    else:
-        hat_dev = "/dev/fb0"
-        hdmi_dev = "/dev/fb0"
+    hat_dev, hdmi_dev = get_display_devices()
+    hat_res = detect_screen_resolution(hat_dev)
+    hdmi_res = detect_screen_resolution(hdmi_dev)
 
     if "--hdmi" in sys.argv:
+        logger.info(f"CLI flag --hdmi active: using {hdmi_dev} ({hdmi_res[0]}x{hdmi_res[1]})")
         return hdmi_dev
     if "--hat" in sys.argv or "--lcd" in sys.argv:
+        logger.info(f"CLI flag --hat active: using {hat_dev} ({hat_res[0]}x{hat_res[1]})")
         return hat_dev
 
     if not sys.stdin.isatty():
-        logger.info(f"Non-interactive session detected. Defaulting to: {hat_dev}")
+        logger.info(f"Non-interactive session detected. Defaulting to LCD HAT: {hat_dev} ({hat_res[0]}x{hat_res[1]})")
         return hat_dev
 
     restore_terminal()
-    print("\n" + "=" * 54)
-    print("           RASPBERRY PI 4 PHOTOBOOTH              ")
-    print("=" * 54)
+    print("\n" + "=" * 58)
+    print("              RASPBERRY PI 4 PHOTOBOOTH               ")
+    print("=" * 58)
     print("Seleziona lo schermo per la visualizzazione:")
-    print(f"  [1] LCD HAT (GPIO) -> {hat_dev}  [DEFAULT]")
-    print(f"  [2] Monitor HDMI   -> {hdmi_dev}")
-    print("=" * 54)
+    print(f"  [1] LCD HAT (GPIO) -> {hat_dev} ({hat_res[0]}x{hat_res[1]})  [DEFAULT]")
+    print(f"  [2] Monitor HDMI   -> {hdmi_dev} ({hdmi_res[0]}x{hdmi_res[1]})")
+    print("=" * 58)
 
     try:
         choice = input("Scelta [1/2, Invio per default 1]: ").strip()
         if choice == "2":
-            print(f"[+] Selezionato: Monitor HDMI ({hdmi_dev})\n")
+            print(f"[+] Selezionato: Monitor HDMI ({hdmi_dev} - {hdmi_res[0]}x{hdmi_res[1]})\n")
             return hdmi_dev
         else:
-            print(f"[+] Selezionato: LCD HAT ({hat_dev})\n")
+            print(f"[+] Selezionato: LCD HAT ({hat_dev} - {hat_res[0]}x{hat_res[1]})\n")
             return hat_dev
     except (EOFError, KeyboardInterrupt):
         print(f"\n[+] Default: LCD HAT ({hat_dev})\n")
@@ -345,13 +362,12 @@ def clear_framebuffer_direct(fb_dev, width, height):
 # Display Controller (Hybrid DirectFB + fbi fallback)
 # ---------------------------------------------------------
 class LCDDisplay:
-    def __init__(self, fb_dev="/dev/fb1", width=480, height=320):
+    def __init__(self, fb_dev="/dev/fb0", width=480, height=320):
         self.fb_dev = fb_dev
         self.width = width
         self.height = height
         self.current_process = None
 
-        # Ensure permissions if possible
         if os.path.exists(self.fb_dev) and not os.access(self.fb_dev, os.W_OK):
             os.system(f"chmod 666 {self.fb_dev} 2>/dev/null")
 
@@ -374,9 +390,8 @@ class LCDDisplay:
     def clear(self):
         """Clears the LCD screen completely."""
         self.kill_fbi()
-        # Direct zeroing of framebuffer
         if clear_framebuffer_direct(self.fb_dev, self.width, self.height):
-            logger.info(f"LCD cleared to black on {self.fb_dev}")
+            logger.info(f"Screen cleared to black on {self.fb_dev}")
         else:
             black_img_path = os.path.join(CACHE_DIR, "black.png")
             if not os.path.exists(black_img_path):
@@ -388,8 +403,8 @@ class LCDDisplay:
     def show(self, image_path, blocking_seconds=None):
         """
         Displays an image on screen.
-        1. Uses DirectFB (direct write into framebuffer memory) for guaranteed instant display.
-        2. Also triggers fbi with -T 1 as backup.
+        1. Uses DirectFB (direct write into framebuffer memory) for instant display.
+        2. Also triggers fbi with -T 1 as fallback.
         """
         self.kill_fbi()
 
@@ -397,11 +412,10 @@ class LCDDisplay:
             logger.error(f"Image not found: {image_path}")
             return
 
-        # 1. Primary method: Direct Framebuffer write
+        # 1. Primary method: Direct Framebuffer memory write
         direct_ok = write_framebuffer_direct(image_path, self.fb_dev, self.width, self.height)
 
-        # 2. Secondary method: fbi fallback
-        # Always use -T 1 to avoid 'ioctl VT_GETSTATE' error over SSH
+        # 2. Secondary method: fbi fallback with -T 1
         if shutil.which("fbi"):
             cmd = ["fbi", "-d", self.fb_dev, "-T", "1", "--noverbose", "-a", str(image_path)]
             try:
@@ -413,14 +427,13 @@ class LCDDisplay:
                 time.sleep(0.1)
                 if self.current_process.poll() is not None and self.current_process.returncode != 0:
                     _, err = self.current_process.communicate()
-                    err_text = err.decode().strip()
-                    logger.debug(f"fbi fallback exited ({self.current_process.returncode}): {err_text}")
+                    logger.debug(f"fbi fallback exited: {err.decode().strip()}")
             except Exception as e:
                 logger.debug(f"fbi launch error: {e}")
         elif not direct_ok:
             logger.warning("[SIMULATION] Neither DirectFB nor fbi available. Simulating display.")
 
-        logger.info(f"Showing image: {image_path} on {self.fb_dev} (duration={blocking_seconds}s)")
+        logger.info(f"Displaying: {image_path} on {self.fb_dev} (duration={blocking_seconds}s)")
 
         if blocking_seconds and blocking_seconds > 0:
             try:
@@ -538,7 +551,6 @@ class ScreenGenerator:
         img = Image.new("RGB", (self.width, self.height), color=(14, 18, 30))
         draw = ImageDraw.Draw(img)
 
-        # 1. Generate QR Code
         qr = qrcode.QRCode(
             version=1,
             error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -563,7 +575,6 @@ class ScreenGenerator:
         )
         img.paste(qr_img, (qr_x, qr_y))
 
-        # 2. Header Title
         header_text = "SCANSIONA IL QR CODE"
         bbox_h = draw.textbbox((0, 0), header_text, font=self.font_title)
         w_h = bbox_h[2] - bbox_h[0]
@@ -572,7 +583,6 @@ class ScreenGenerator:
         draw.text(((self.width - w_h) // 2, header_y),
                   header_text, font=self.font_title, fill=(255, 215, 0))
 
-        # 3. Footer URL
         bbox_u = draw.textbbox((0, 0), download_url, font=self.font_small)
         w_u = bbox_u[2] - bbox_u[0]
         footer_y = min(self.height - int(self.height * 0.08), qr_y + qr_size + padding + 6)
@@ -588,7 +598,6 @@ class ScreenGenerator:
         img = Image.new("RGB", (self.width, self.height), color=(10, 14, 26))
         draw = ImageDraw.Draw(img)
 
-        # Header Title
         title_text = "I TUOI NUMERI FORTUNATI"
         bbox_t = draw.textbbox((0, 0), title_text, font=self.font_title)
         w_t = bbox_t[2] - bbox_t[0]
@@ -596,7 +605,6 @@ class ScreenGenerator:
         draw.text(((self.width - w_t) // 2, title_y),
                   title_text, font=self.font_title, fill=(255, 204, 0))
 
-        # 3 Number Balls / Badges
         ball_radius = int(min(self.height * 0.16, self.width * 0.13))
         gap = max(8, int(self.width * 0.04))
         total_balls_width = (ball_radius * 2 * 3) + (gap * 2)
@@ -643,8 +651,8 @@ class ScreenGenerator:
             draw.text((cx - w_n // 2, cy - h_n // 2 - int(ball_radius * 0.1)),
                       num_str, font=self.font_numbers, fill=(255, 255, 255))
 
-        # Footer Instruction
-        footer_text = "PREMI IL PULSANTE O TOCCA LO SCHERMO"
+        # Clear Instruction: Press button to take a photo
+        footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
         bbox_f = draw.textbbox((0, 0), footer_text, font=self.font_sub)
         w_f = bbox_f[2] - bbox_f[0]
         footer_y = min(self.height - int(self.height * 0.12), center_y + ball_radius + ring_width + 12)
@@ -793,14 +801,15 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
     for pin in candidate_pins:
         phys_pin = GPIO_PIN_MAP.get(pin, "N/A")
         try:
-            btn = Button(pin, pull_up=True, bounce_time=0.2)
+            # bounce_time=0.3 to prevent mechanical switch bouncing
+            btn = Button(pin, pull_up=True, bounce_time=0.3)
             btn.when_pressed = callback
             logger.info(f"[+] Pushbutton successfully bound to GPIO {pin} (Physical Pin {phys_pin})")
 
             if pin != preferred_pin:
                 print("\n" + "!" * 64)
-                print(f"[AVVISO HARDWARE] Il pin GPIO {preferred_pin} (Pin 11) è OCCUPATO dal Touch dell'LCD HAT!")
-                print(f"[+] Il pulsante è stato configurato automaticamente su: GPIO {pin} (PIN FISICO {phys_pin})")
+                print(f"[AVVISO HARDWARE] Il pin GPIO {preferred_pin} (Pin 11) è occupato dall'LCD HAT Touch!")
+                print(f"[+] Il pulsante è configurato su: GPIO {pin} (PIN FISICO {phys_pin})")
                 print(f"[+] Collega il pulsante tra il PIN FISICO {phys_pin} e il PIN FISICO 14 (GND)!")
                 print("!" * 64 + "\n")
             return btn, pin
@@ -809,56 +818,14 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
             if "busy" in err_msg.lower() and pin == 17:
                 print("\n" + "=" * 64)
                 print("[INFO] GPIO 17 (Pin fisico 11) è OCCUPATO dal driver Touch dell'LCD HAT (TP_IRQ).")
-                print("Tentativo automatico su pin libero: GPIO 27 (Pin fisico 13)...")
+                print("Passaggio automatico al pin libero: GPIO 27 (Pin fisico 13)...")
                 print("=" * 64)
             else:
                 logger.warning(f"Could not claim GPIO {pin}: {err_msg}")
             continue
 
-    logger.error("Could not claim any physical GPIO pin. Pushbutton disabled, touch/simulation active.")
+    logger.error("Could not claim any physical GPIO pin. Running in simulation mode.")
     return None, None
-
-
-# ---------------------------------------------------------
-# Touchscreen Tap Listener
-# ---------------------------------------------------------
-class TouchscreenListener(threading.Thread):
-    def __init__(self, callback):
-        super().__init__(daemon=True)
-        self.callback = callback
-        self.running = True
-        self.touch_device = self._detect_touch_device()
-
-    def _detect_touch_device(self):
-        for dev_path in sorted(glob.glob("/dev/input/event*")):
-            try:
-                base_name = os.path.basename(dev_path)
-                name_file = f"/sys/class/input/{base_name}/device/name"
-                if os.path.exists(name_file):
-                    with open(name_file, "r") as f:
-                        dev_name = f.read().strip().lower()
-                        if any(kw in dev_name for kw in ["touch", "ts", "ads7846", "xpt2046"]):
-                            logger.info(f"Detected touchscreen input device: {dev_path} ({dev_name})")
-                            return dev_path
-            except Exception:
-                pass
-        return None
-
-    def run(self):
-        if not self.touch_device:
-            return
-        logger.info(f"Touchscreen tap trigger active on {self.touch_device}. Tap the screen to take a photo!")
-        try:
-            with open(self.touch_device, "rb") as fd:
-                while self.running:
-                    data = fd.read(24)
-                    if not data or len(data) < 24:
-                        time.sleep(0.05)
-                        continue
-                    self.callback()
-                    time.sleep(1.5)
-        except Exception as e:
-            logger.debug(f"Touchscreen listener stopped: {e}")
 
 
 # ---------------------------------------------------------
@@ -897,9 +864,9 @@ class PhotoboothApp:
         return generate_lucky_numbers()
 
     def on_button_press(self):
-        """Callback triggered when the pushbutton is pressed or screen is tapped."""
+        """Callback triggered strictly when the pushbutton is pressed."""
         if not self.lock.acquire(blocking=False):
-            logger.info("Trigger received, but photobooth is currently busy. Ignoring press.")
+            logger.info("Button pressed, but photobooth cycle is currently running. Ignoring press.")
             return
 
         try:
@@ -939,12 +906,21 @@ class PhotoboothApp:
             self.display.show(qr_screen_path, blocking_seconds=QR_DISPLAY_SECONDS)
 
             # Step 5: Show 3 random numbers (1-90) and keep until next button press
-            logger.info(f"Step 5: Showing lucky numbers {lucky_numbers} until next button press...")
+            logger.info(f"Step 5: Showing lucky numbers {lucky_numbers} and WAITING for next press...")
             numbers_screen_path = os.path.join(CACHE_DIR, f"numbers_{timestamp}.png")
             self.screen_gen.generate_numbers_screen(lucky_numbers, numbers_screen_path)
             self.display.show(numbers_screen_path, blocking_seconds=None)
 
-            logger.info(">>> PHOTOBOOTH CYCLE FINISHED. WAITING FOR NEXT PRESS <<<")
+            # Ensure button is physically released so holding it doesn't re-trigger
+            if self.button and hasattr(self.button, "is_pressed"):
+                try:
+                    time.sleep(0.5)
+                    while self.button.is_pressed:
+                        time.sleep(0.1)
+                except Exception:
+                    pass
+
+            logger.info(">>> CYCLE COMPLETE. WAITING ON LUCKY NUMBERS UNTIL NEXT BUTTON PRESS <<<")
 
         except Exception as e:
             logger.exception(f"Error during photobooth cycle: {e}")
@@ -961,20 +937,16 @@ class PhotoboothApp:
         self.screen_gen.generate_numbers_screen(initial_numbers, initial_screen)
         self.display.show(initial_screen, blocking_seconds=None)
 
-        # 1. Setup Touchscreen Trigger (if present)
-        touch_listener = TouchscreenListener(self.on_button_press)
-        touch_listener.start()
-
-        # 2. Setup Physical Pushbutton safely
+        # Setup Physical Pushbutton safely (Default Pin 13 / GPIO 27)
         self.button, self.active_pin = setup_button_safe(self.on_button_press, preferred_pin=BUTTON_PIN)
 
         if self.button:
             phys_pin = GPIO_PIN_MAP.get(self.active_pin, "N/A")
-            logger.info(f"Photobooth is RUNNING. Press the button on GPIO {self.active_pin} (Physical Pin {phys_pin}) or TAP the screen to start!")
+            logger.info(f"Photobooth is RUNNING. Press the button on GPIO {self.active_pin} (Physical Pin {phys_pin}) to start!")
             while self.running:
                 time.sleep(0.5)
         else:
-            logger.warning("No physical GPIO button bound. Running with Touchscreen / Interactive Simulation.")
+            logger.warning("No physical GPIO button bound. Running in interactive simulation.")
             logger.warning("Type 'p' + Enter to simulate button press, 'q' to quit.")
             while self.running:
                 try:

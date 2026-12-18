@@ -20,20 +20,19 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 
 ## 🔌 Schema Collegamento Hardware (Wiring)
 
-### 1. Monitor LCD HAT (GPIO)
-* Inserire l'HAT LCD direttamente sul connettore a 40 pin del Raspberry Pi 4.
-* Gli schermi LCD su GPIO (come Waveshare 3.5", Adafruit PiTFT, Kuman, ecc.) vengono riconosciuti come framebuffer `/dev/fb1` (oppure `/dev/fb0` se abilitati come display principale).
-* **Funzione Touchscreen**: Lo script integra un trigger touchscreen automatico. Puoi toccare lo schermo LCD per scattare una foto, anche senza pulsante fisico!
+### 1. Monitor LCD HAT (GPIO) e HDMI
+* Lo script riconosce automaticamente la risoluzione reale dei due schermi:
+  - **LCD HAT (GPIO)**: Risoluzione 480×320 (mappato su `/dev/fb0`).
+  - **Monitor HDMI**: Risoluzione 1280×720 (mappato su `/dev/fb1`).
+* Il menu all'avvio ti mostrerà le dimensioni e i dispositivi corretti per evitare schermi neri.
 
 ### 2. Pulsante Fisico (Pushbutton)
-* **Pin Consigliato**: **GPIO 27** (Pin fisico **13**)
-* **Massa**: **GND** (Pin fisico **14**)
-* 💡 **Perché GPIO 27 anziché GPIO 17?**
-  - Sugli schermi LCD HAT da 3.5 pollici, il pin **GPIO 17 (Pin 11)** è **già riservato dal driver del touchscreen del kernel Linux (segnale `TP_IRQ`)**.
-  - Se si tenta di usare GPIO 17, il sistema restituisce l'errore `lgpio.error: 'GPIO busy'`.
-  - Il pin **GPIO 27 (Pin 13)** è completamente **libero** ed è posizionato **esattamente accanto al Pin 14 (GND)**, rendendo il collegamento del pulsante a 2 fili immediato e pulito.
-  - *Nota*: Lo script tenta prima GPIO 17 (se hai disabilitato il touch in config.txt) e se lo trova occupato passa **automaticamente a GPIO 27** senza andare in crash!
-  - Puoi anche impostare qualsiasi altro pin con: `BUTTON_PIN=22 python3 photobooth.py`
+* **Terminale 1**: **GPIO 27** (Pin fisico **13**)
+* **Terminale 2**: **GND** (Pin fisico **14**)
+* 💡 **Perché spostare il pulsante dal Pin 11 al Pin 13?**
+  - Il pin **GPIO 17 (Pin 11)** è l'interrupt hardware del touchscreen (`TP_IRQ`). Se colleghi il pulsante lì, ogni pressione o contatto a massa invia continue interruzioni al controller touch, mandando lo script in un **ciclo infinito continuo**.
+  - Il pin **GPIO 27 (Pin fisico 13)** è **completamente libero** ed è situato **direttamente a fianco del Pin 14 (GND)**, garantendo un collegamento a 2 fili stabilissimo e senza loop.
+  - Con il pulsante su GPIO 27, il photobooth esegue il ciclo completo (foto ➔ anteprima 15s ➔ QR 15s ➔ 3 numeri) e **si ferma in attesa sui numeri fortunati** fino al prossimo scatto.
 
 ### 3. Modulo Camera FNK0056B (Sony IMX219)
 * Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4.
