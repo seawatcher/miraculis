@@ -17,6 +17,7 @@ TTYVHangup=yes
 
 # Environment variables
 Environment=PYTHONUNBUFFERED=1
+Environment=FB_DEVICE=/dev/fb1
 
 [Install]
 WantedBy=multi-user.target

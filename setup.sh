@@ -53,8 +53,8 @@ chmod 777 /mnt/usb
 echo "[+] Adding $CURRENT_USER to video, tty, and dialout/lp groups..."
 usermod -a -G video,tty,dialout,lp "$CURRENT_USER" || true
 
-# Ensure framebuffer /dev/fb0 and /dev/tty1 are accessible
-chmod 666 /dev/fb0 2>/dev/null || true
+# Ensure framebuffer devices (/dev/fb0, /dev/fb1 for GPIO LCD HAT) and /dev/tty1 are accessible
+chmod 666 /dev/fb0 /dev/fb1 2>/dev/null || true
 
 echo "=========================================================="
 echo "[+] Installation complete!"

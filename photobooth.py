@@ -50,8 +50,8 @@ except (ImportError, Exception) as e:
 # ---------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------
-BUTTON_PIN = 17                    # BCM Pin 17 (Physical Pin 11), other lead to GND
-USB_MOUNT_DIR = "/mnt/usb"          # Destination USB drive mount point
+BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 17))   # BCM Pin 17 (Physical Pin 11), other lead to GND
+USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb") # External USB mount point
 LOCAL_FALLBACK_DIR = os.path.expanduser("~/photobooth_photos")
 BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/arcade"
 
@@ -59,11 +59,33 @@ BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/arcade"
 PHOTO_DISPLAY_SECONDS = 15
 QR_DISPLAY_SECONDS = 15
 
-# Framebuffer & Display Settings
-FB_DEVICE = "/dev/fb0"              # Primary framebuffer
-TTY_CONSOLE = "1"                   # Virtual console for fbi (tty1)
-SCREEN_WIDTH = 1920                 # Resolution width for generated screens
-SCREEN_HEIGHT = 1080                # Resolution height for generated screens
+# Framebuffer & Display Settings for GPIO LCD HAT
+# Configured specifically for the GPIO LCD HAT on /dev/fb1
+FB_DEVICE = os.environ.get("FB_DEVICE", "/dev/fb1")
+
+def detect_screen_resolution(fb_dev):
+    """Detects resolution from sysfs or defaults to standard 3.5" LCD HAT (480x320)."""
+    env_w = os.environ.get("SCREEN_WIDTH")
+    env_h = os.environ.get("SCREEN_HEIGHT")
+    if env_w and env_h:
+        return int(env_w), int(env_h)
+
+    try:
+        fb_num = fb_dev.replace("/dev/fb", "").strip()
+        sys_path = f"/sys/class/graphics/fb{fb_num}/virtual_size"
+        if os.path.exists(sys_path):
+            with open(sys_path, "r") as f:
+                w, h = f.read().strip().split(",")
+                return int(w), int(h)
+    except Exception:
+        pass
+    # Common GPIO LCD HAT default resolution is 480x320
+    return 480, 320
+
+SCREEN_WIDTH, SCREEN_HEIGHT = detect_screen_resolution(FB_DEVICE)
+
+# For secondary framebuffer (/dev/fb1), omit -T to avoid 'ioctl VT_ACTIVATE' error
+TTY_CONSOLE = os.environ.get("TTY_CONSOLE", None if FB_DEVICE == "/dev/fb1" else "1")
 
 # Cache directory for generated screen images
 CACHE_DIR = "/tmp/photobooth_cache"
@@ -132,11 +154,13 @@ class LCDDisplay:
         cmd = [
             "fbi",
             "-d", self.fb_dev,
-            "-T", str(self.tty),
             "--noverbose",
             "-a",  # Auto-zoom / scale to fit display aspect ratio
             str(image_path)
         ]
+        if self.tty is not None:
+            cmd.insert(3, "-T")
+            cmd.insert(4, str(self.tty))
 
         logger.info(f"Showing image: {image_path} (blocking={blocking_seconds}s)")
 
@@ -236,7 +260,7 @@ class ScreenGenerator:
         self._load_fonts()
 
     def _load_fonts(self):
-        """Attempts to load high-quality TrueType fonts, falls back to default."""
+        """Attempts to load high-quality TrueType fonts with adaptive scaling for small HAT displays."""
         font_candidates = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
@@ -251,10 +275,11 @@ class ScreenGenerator:
 
         if font_path:
             try:
-                self.font_title = ImageFont.truetype(font_path, int(self.height * 0.055))
-                self.font_numbers = ImageFont.truetype(font_path, int(self.height * 0.12))
-                self.font_sub = ImageFont.truetype(font_path, int(self.height * 0.030))
-                self.font_small = ImageFont.truetype(font_path, int(self.height * 0.024))
+                base_dim = min(self.width, self.height)
+                self.font_title = ImageFont.truetype(font_path, max(14, int(base_dim * 0.075)))
+                self.font_numbers = ImageFont.truetype(font_path, max(20, int(base_dim * 0.15)))
+                self.font_sub = ImageFont.truetype(font_path, max(10, int(base_dim * 0.045)))
+                self.font_small = ImageFont.truetype(font_path, max(9, int(base_dim * 0.035)))
                 return
             except Exception:
                 pass
@@ -266,7 +291,7 @@ class ScreenGenerator:
         self.font_small = ImageFont.load_default()
 
     def generate_qr_screen(self, download_url, output_path):
-        """Creates an attractive LCD screen containing the QR code."""
+        """Creates an attractive LCD screen containing the QR code, adapted for GPIO LCD HATs."""
         img = Image.new("RGB", (self.width, self.height), color=(14, 18, 30))
         draw = ImageDraw.Draw(img)
 
@@ -274,51 +299,47 @@ class ScreenGenerator:
         qr = qrcode.QRCode(
             version=1,
             error_correction=qrcode.constants.ERROR_CORRECT_M,
-            box_size=12,
+            box_size=10,
             border=2,
         )
         qr.add_data(download_url)
         qr.make(fit=True)
         qr_img = qr.make_image(fill_color="#111111", back_color="#ffffff").convert("RGB")
 
-        # Responsive QR size (42% of screen height)
-        qr_size = int(self.height * 0.42)
+        # Responsive QR size (bounded by both width and height)
+        qr_size = min(int(self.height * 0.50), int(self.width * 0.50))
         qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.NEAREST)
 
         qr_x = (self.width - qr_size) // 2
-        qr_y = (self.height - qr_size) // 2 - 20
+        qr_y = (self.height - qr_size) // 2
+        padding = max(6, int(qr_size * 0.05))
 
         # Card container for QR code
-        padding = 18
         draw.rounded_rectangle(
             [qr_x - padding, qr_y - padding, qr_x + qr_size + padding, qr_y + qr_size + padding],
-            radius=16,
+            radius=max(6, int(padding * 0.7)),
             fill=(255, 255, 255)
         )
         img.paste(qr_img, (qr_x, qr_y))
 
-        # 2. Header Texts
+        # 2. Header Title
         header_text = "SCANSIONA IL QR CODE"
-        sub_text = "Inquadra con la fotocamera per scaricare la tua foto"
-
         bbox_h = draw.textbbox((0, 0), header_text, font=self.font_title)
         w_h = bbox_h[2] - bbox_h[0]
-        draw.text(((self.width - w_h) // 2, qr_y - padding - int(self.height * 0.12)),
+        h_h = bbox_h[3] - bbox_h[1]
+        header_y = max(4, qr_y - padding - h_h - int(self.height * 0.03))
+        draw.text(((self.width - w_h) // 2, header_y),
                   header_text, font=self.font_title, fill=(255, 215, 0))
-
-        bbox_s = draw.textbbox((0, 0), sub_text, font=self.font_sub)
-        w_s = bbox_s[2] - bbox_s[0]
-        draw.text(((self.width - w_s) // 2, qr_y - padding - int(self.height * 0.055)),
-                  sub_text, font=self.font_sub, fill=(225, 230, 245))
 
         # 3. Footer URL
         bbox_u = draw.textbbox((0, 0), download_url, font=self.font_small)
         w_u = bbox_u[2] - bbox_u[0]
-        draw.text(((self.width - w_u) // 2, qr_y + qr_size + padding + int(self.height * 0.045)),
+        footer_y = min(self.height - int(self.height * 0.08), qr_y + qr_size + padding + 6)
+        draw.text(((self.width - w_u) // 2, footer_y),
                   download_url, font=self.font_small, fill=(120, 190, 255))
 
         img.save(output_path, "PNG")
-        logger.info(f"Generated QR code screen at {output_path}")
+        logger.info(f"Generated QR code screen at {output_path} ({self.width}x{self.height})")
         return output_path
 
     def generate_numbers_screen(self, numbers, output_path):
@@ -333,13 +354,22 @@ class ScreenGenerator:
         title_text = "I TUOI NUMERI FORTUNATI"
         bbox_t = draw.textbbox((0, 0), title_text, font=self.font_title)
         w_t = bbox_t[2] - bbox_t[0]
-        draw.text(((self.width - w_t) // 2, int(self.height * 0.12)),
+        h_t = bbox_t[3] - bbox_t[1]
+        title_y = max(6, int(self.height * 0.08))
+        draw.text(((self.width - w_t) // 2, title_y),
                   title_text, font=self.font_title, fill=(255, 204, 0))
 
-        # 3 Number Balls / Badges
-        ball_radius = int(self.height * 0.13)
-        gap = int(self.width * 0.05)
+        # 3 Number Balls / Badges - scale to fit screen proportions
+        ball_radius = int(min(self.height * 0.16, self.width * 0.13))
+        gap = max(8, int(self.width * 0.04))
         total_balls_width = (ball_radius * 2 * 3) + (gap * 2)
+
+        # Scale down if ball row is too wide for screen
+        if total_balls_width > int(self.width * 0.90):
+            avail_w = int(self.width * 0.88)
+            ball_radius = max(14, (avail_w - (gap * 2)) // 6)
+            total_balls_width = (ball_radius * 2 * 3) + (gap * 2)
+
         start_x = (self.width - total_balls_width) // 2 + ball_radius
         center_y = int(self.height * 0.50)
 
@@ -350,6 +380,7 @@ class ScreenGenerator:
             ((46, 185, 90), (120, 240, 160))    # Emerald Green
         ]
 
+        ring_width = max(2, int(ball_radius * 0.08))
         for i, num in enumerate(numbers):
             cx = start_x + i * (ball_radius * 2 + gap)
             cy = center_y
@@ -357,8 +388,9 @@ class ScreenGenerator:
 
             # Outer ring
             draw.ellipse(
-                [cx - ball_radius - 6, cy - ball_radius - 6, cx + ball_radius + 6, cy + ball_radius + 6],
-                outline=glow_col, width=4
+                [cx - ball_radius - ring_width, cy - ball_radius - ring_width,
+                 cx + ball_radius + ring_width, cy + ball_radius + ring_width],
+                outline=glow_col, width=ring_width
             )
             # Main circle
             draw.ellipse(
@@ -367,8 +399,9 @@ class ScreenGenerator:
             )
             # Inner highlight
             draw.ellipse(
-                [cx - ball_radius + 8, cy - ball_radius + 8, cx + ball_radius - 8, cy + ball_radius - 8],
-                outline=(255, 255, 255), width=2
+                [cx - ball_radius + 4, cy - ball_radius + 4,
+                 cx + ball_radius - 4, cy + ball_radius - 4],
+                outline=(255, 255, 255), width=1
             )
 
             # Number text inside circle
@@ -376,18 +409,19 @@ class ScreenGenerator:
             bbox_n = draw.textbbox((0, 0), num_str, font=self.font_numbers)
             w_n = bbox_n[2] - bbox_n[0]
             h_n = bbox_n[3] - bbox_n[1]
-            draw.text((cx - w_n // 2, cy - h_n // 2 - int(self.height * 0.015)),
+            draw.text((cx - w_n // 2, cy - h_n // 2 - int(ball_radius * 0.1)),
                       num_str, font=self.font_numbers, fill=(255, 255, 255))
 
         # Footer Instruction
-        footer_text = "PREMI IL PULSANTE PER SCATTARE UNA NUOVA FOTO"
+        footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
         bbox_f = draw.textbbox((0, 0), footer_text, font=self.font_sub)
         w_f = bbox_f[2] - bbox_f[0]
-        draw.text(((self.width - w_f) // 2, int(self.height * 0.82)),
+        footer_y = min(self.height - int(self.height * 0.12), center_y + ball_radius + ring_width + 12)
+        draw.text(((self.width - w_f) // 2, footer_y),
                   footer_text, font=self.font_sub, fill=(180, 210, 255))
 
         img.save(output_path, "PNG")
-        logger.info(f"Generated numbers screen at {output_path} with: {numbers}")
+        logger.info(f"Generated numbers screen at {output_path} ({self.width}x{self.height}) with: {numbers}")
         return output_path
 
 

@@ -26,7 +26,6 @@ class TestPhotobooth(unittest.TestCase):
     def setUp(self):
         self.test_dir = "/tmp/photobooth_test_output"
         os.makedirs(self.test_dir, exist_ok=True)
-        self.screen_gen = ScreenGenerator(width=800, height=480) # test on smaller resolution too
 
     def test_lucky_numbers_rules(self):
         """Verify that lucky numbers are 3 distinct integers between 1 and 90."""
@@ -39,32 +38,47 @@ class TestPhotobooth(unittest.TestCase):
                 self.assertGreaterEqual(num, 1, "Number must be >= 1")
                 self.assertLessEqual(num, 90, "Number must be <= 90")
 
-    def test_qr_screen_generation(self):
-        """Verify that QR code screen creates a valid image file."""
+    def test_qr_screen_generation_various_hat_resolutions(self):
+        """Verify QR code screen generates properly on various GPIO LCD HAT resolutions."""
+        resolutions = [
+            (480, 320),  # Standard 3.5" GPIO HAT
+            (320, 240),  # 2.8" SPI HAT
+            (800, 480),  # 5" HAT / DPI
+            (1920, 1080) # Full HD
+        ]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{timestamp}.jpeg"
         url = f"{BASE_DOWNLOAD_URL}/{filename}"
-        out_file = os.path.join(self.test_dir, "test_qr.png")
 
-        result = self.screen_gen.generate_qr_screen(url, out_file)
-        self.assertTrue(os.path.exists(result))
-        self.assertGreater(os.path.getsize(result), 1000)
+        for w, h in resolutions:
+            generator = ScreenGenerator(width=w, height=h)
+            out_file = os.path.join(self.test_dir, f"test_qr_{w}x{h}.png")
+            result = generator.generate_qr_screen(url, out_file)
 
-        # Check image dimensions
-        with Image.open(result) as img:
-            self.assertEqual(img.size, (800, 480))
+            self.assertTrue(os.path.exists(result))
+            self.assertGreater(os.path.getsize(result), 500)
+            with Image.open(result) as img:
+                self.assertEqual(img.size, (w, h))
 
-    def test_numbers_screen_generation(self):
-        """Verify that 3 lucky numbers screen generates a valid image file."""
+    def test_numbers_screen_generation_various_hat_resolutions(self):
+        """Verify 3 numbers screen generates properly on various GPIO LCD HAT resolutions."""
+        resolutions = [
+            (480, 320),  # Standard 3.5" GPIO HAT
+            (320, 240),  # 2.8" SPI HAT
+            (800, 480),  # 5" HAT
+            (1920, 1080) # Full HD
+        ]
         numbers = [7, 42, 89]
-        out_file = os.path.join(self.test_dir, "test_numbers.png")
 
-        result = self.screen_gen.generate_numbers_screen(numbers, out_file)
-        self.assertTrue(os.path.exists(result))
-        self.assertGreater(os.path.getsize(result), 1000)
+        for w, h in resolutions:
+            generator = ScreenGenerator(width=w, height=h)
+            out_file = os.path.join(self.test_dir, f"test_numbers_{w}x{h}.png")
+            result = generator.generate_numbers_screen(numbers, out_file)
 
-        with Image.open(result) as img:
-            self.assertEqual(img.size, (800, 480))
+            self.assertTrue(os.path.exists(result))
+            self.assertGreater(os.path.getsize(result), 500)
+            with Image.open(result) as img:
+                self.assertEqual(img.size, (w, h))
 
     def test_camera_mock_capture(self):
         """Verify camera capture in development/mock mode creates a valid JPEG."""

@@ -1,6 +1,6 @@
 # Raspberry Pi 4 Photobooth
 
-Photobooth interattivo per **Raspberry Pi 4** con modulo fotocamera **FNK0056B (Sony IMX219)**, monitor LCD (visualizzato tramite Linux Framebuffer `fbi`), pulsante fisico e supporto per stampante termica USB (Versione 2).
+Photobooth interattivo per **Raspberry Pi 4** con modulo fotocamera **FNK0056B (Sony IMX219)**, **monitor LCD HAT collegato sui pin GPIO** (visualizzato tramite Linux Framebuffer `/dev/fb1` con `fbi`), pulsante fisico e supporto per stampante termica USB (Versione 2).
 
 ---
 
@@ -9,9 +9,9 @@ Photobooth interattivo per **Raspberry Pi 4** con modulo fotocamera **FNK0056B (
 Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 
 1. **Scatto Foto**: La fotocamera IMX219 scatta una foto ad alta risoluzione (1920x1080) e la salva sulla chiavetta USB in `/mnt/usb/<TIMESTAMP>.jpeg`.
-2. **Anteprima Foto (15 sec)**: La foto scattata viene mostrata a tutto schermo sul monitor LCD tramite `fbi` per **15 secondi**.
+2. **Anteprima Foto (15 sec)**: La foto scattata viene mostrata a tutto schermo sull'LCD HAT tramite `fbi` per **15 secondi**.
 3. **Scomparsa Foto**: La foto scompare dallo schermo LCD.
-4. **Schermata QR Code (15 sec)**: Viene generato e visualizzato per **15 secondi** un QR code elegante per consentire agli utenti di scaricare la foto direttamente dallo smartphone all'indirizzo:  
+4. **Schermata QR Code (15 sec)**: Viene generato e visualizzato per **15 secondi** un QR code elegante e ottimizzato per la risoluzione dell'LCD (es. 480x320 o 320x240) per consentire agli utenti di scaricare la foto direttamente dallo smartphone all'indirizzo:  
    `https://www.federicogiangrandi.com/arcade/<TIMESTAMP>.jpeg`  
    *(Se una stampante termica USB è collegata, viene contestualmente stampato lo scontrino ricordo con QR code e numeri).*
 5. **Numeri Fortunati (1 - 90)**: L'LCD mostra **3 numeri casuali compresi tra 1 e 90** (in stile lotteria/arcade) e li mantiene a schermo fino alla successiva pressione del pulsante.
@@ -20,17 +20,26 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 
 ## 🔌 Schema Collegamento Hardware (Wiring)
 
-### 1. Pulsante (Pushbutton)
+### 1. Monitor LCD HAT (GPIO)
+* Inserire l'HAT LCD direttamente sul connettore a 40 pin del Raspberry Pi 4.
+* Gli schermi LCD su GPIO (SPI/DPI come Waveshare 3.5", Adafruit PiTFT, Kuman, ecc.) vengono riconosciuti dal kernel Linux come framebuffer secondario **`/dev/fb1`**.
+* Lo script rileva **automaticamente** la presenza di `/dev/fb1` e adatta dinamicamente le grafiche e i testi alla risoluzione nativa del display (ad es. 480x320 o 320x240 leggendola da `/sys/class/graphics/fb1/virtual_size`).
+* *Nota driver LCD*: Assicurati che l'overlay del tuo modello di LCD sia abilitato nel file `/boot/firmware/config.txt` (es. `dtoverlay=waveshare35a:drm` su Bookworm).
+
+### 2. Pulsante (Pushbutton)
 * **Terminale 1**: GPIO 17 (Pin fisico **11**)
 * **Terminale 2**: GND (Pin fisico **9**, **14**, o **20**)
-* *Nota: La resistenza di pull-up interna del Raspberry Pi è abilitata via software. Quando il pulsante viene premuto, il circuito chiude verso massa (Active LOW).*
+* *Nota con HAT inserito*: Poiché l'HAT LCD copre il connettore a 40 pin:
+  - Se l'HAT dispone di pin pass-through o piazzole a saldare, puoi collegarti direttamente a GPIO 17 e GND.
+  - **Attenzione**: Su alcuni modelli Waveshare 3.5", il pin 17 è condiviso con il segnale `TP_IRQ` (interrupt del touchscreen). Se il touch non è configurato/usato non ci sono conflitti. Se invece preferisci usare un altro pin libero (es. **GPIO 26**, pin 37), puoi specificarlo all'avvio:
+    ```bash
+    BUTTON_PIN=26 python3 photobooth.py
+    ```
+* La resistenza interna di pull-up è gestita via software (Active LOW: quando premuto, chiude a massa).
 
-### 2. Modulo Camera FNK0056B (Sony IMX219)
-* Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4 (quella tra la porta HDMI e il jack audio).
-* I contatti metallici devono essere rivolti verso le porte micro-HDMI, con il lato blu verso il retro.
-
-### 3. Monitor LCD
-* Collegare il monitor alla porta **HDMI 0** (quella più vicina alla porta USB-C di alimentazione).
+### 3. Modulo Camera FNK0056B (Sony IMX219)
+* Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4 (quella posta tra la porta micro-HDMI e il jack audio).
+* I contatti argentati devono essere rivolti verso le porte micro-HDMI (retro blu verso la porta audio/ethernet).
 
 ### 4. Chiavetta USB
 * Inserire una chiavetta formattata in FAT32 o ext4 in una porta USB 3.0 (blu).
