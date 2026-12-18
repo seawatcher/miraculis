@@ -38,9 +38,9 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 * Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4.
 * I contatti argentati devono essere rivolti verso le porte micro-HDMI (retro blu verso il jack audio/ethernet).
 
-### 4. Salvataggio Foto (USB e Locale)
-* **Chiavetta USB**: Quando è inserita e montata su `/mnt/usb`, le foto vengono salvate direttamente in `/mnt/usb/<TIMESTAMP>.jpeg`.
-* **Copia Locale**: Le foto vengono sempre salvate/copiate anche in `/home/pi/photobooth` (e rese accessibili anche tramite il percorso `/home/pi/photoboot`), in modo da essere sempre disponibili anche se la chiavetta USB non è inserita.
+### 4. Salvataggio Foto (USB Principale e Fallback)
+* **Destinazione Principale (`/mnt/usb`)**: Quando una chiavetta USB è collegata e montata su `/mnt/usb`, le foto vengono salvate **esclusivamente** sulla chiavetta USB in `/mnt/usb/<TIMESTAMP>.jpeg`.
+* **Fallback Locale (`/home/pi/photoboot`)**: Se `/mnt/usb` non è montata o non è scrivibile, lo script salva la foto in `/home/pi/photoboot/<TIMESTAMP>.jpeg` come backup di sicurezza.
 
 ### 5. Stampante Termica USB (Opzionale - Versione 2)
 * Collegata via cavo USB (riconosciuta automaticamente come `/dev/usb/lp0`).

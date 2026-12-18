@@ -106,11 +106,11 @@ GPIO_PIN_MAP = {
 BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 27))
 USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb")
 
-# Local storage directories
+# Fallback directory if /mnt/usb is not mounted or not writable
 if os.path.exists("/home/pi"):
-    LOCAL_STORAGE_DIR = "/home/pi/photobooth"
+    FALLBACK_DIR = "/home/pi/photoboot"
 else:
-    LOCAL_STORAGE_DIR = os.path.expanduser("~/photobooth")
+    FALLBACK_DIR = os.path.expanduser("~/photoboot")
 
 BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/arcade"
 
@@ -732,54 +732,51 @@ class ThermalPrinter:
 
 
 # ---------------------------------------------------------
-# Storage Manager (USB /mnt/usb + Local /home/pi/photobooth)
+# Storage Manager (/mnt/usb with fallback to /home/pi/photoboot)
 # ---------------------------------------------------------
+def is_usb_available():
+    """Checks if external USB mount directory exists, is mounted, and is writable."""
+    if not os.path.exists(USB_MOUNT_DIR):
+        return False
+    if not os.access(USB_MOUNT_DIR, os.W_OK):
+        return False
+    # If using standard /mnt/usb, verify it is an actual mounted filesystem
+    if USB_MOUNT_DIR == "/mnt/usb":
+        return os.path.ismount(USB_MOUNT_DIR)
+    return True
+
+
 def save_captured_photo(camera, filename):
     """
-    Saves photo locally to /home/pi/photobooth and copies to /mnt/usb if mounted.
-    Creates convenience alias /home/pi/photoboot so files are always found.
+    Saves photo to /mnt/usb if mounted and writable.
+    Saves to /home/pi/photoboot ONLY as fallback if /mnt/usb is not mounted or not writable.
     Returns the path of the saved photo for display.
     """
-    os.makedirs(LOCAL_STORAGE_DIR, exist_ok=True)
-    try:
-        os.chmod(LOCAL_STORAGE_DIR, 0o777)
-    except Exception:
-        pass
-
-    if os.path.exists("/home/pi"):
-        alias_dir = "/home/pi/photoboot"
-        if not os.path.exists(alias_dir):
-            try:
-                os.symlink(LOCAL_STORAGE_DIR, alias_dir)
-            except Exception:
-                try:
-                    os.makedirs(alias_dir, exist_ok=True)
-                    os.chmod(alias_dir, 0o777)
-                except Exception:
-                    pass
-
-    local_path = os.path.join(LOCAL_STORAGE_DIR, filename)
-    camera.capture(local_path)
-    try:
-        os.chmod(local_path, 0o666)
-    except Exception:
-        pass
-
-    if os.path.exists(USB_MOUNT_DIR) and os.access(USB_MOUNT_DIR, os.W_OK):
-        usb_path = os.path.join(USB_MOUNT_DIR, filename)
+    if is_usb_available():
+        photo_path = os.path.join(USB_MOUNT_DIR, filename)
+        logger.info(f"Saving photo to external USB drive: {photo_path}")
+        camera.capture(photo_path)
         try:
-            shutil.copy2(local_path, usb_path)
-            try:
-                os.chmod(usb_path, 0o666)
-            except Exception:
-                pass
-            logger.info(f"[+] Photo copied to external USB: {usb_path}")
-        except Exception as e:
-            logger.warning(f"Could not copy to USB {USB_MOUNT_DIR}: {e}")
-    else:
-        logger.warning(f"USB drive '{USB_MOUNT_DIR}' not mounted/writable. Saved locally: {local_path}")
+            os.chmod(photo_path, 0o666)
+        except Exception:
+            pass
+        return photo_path
 
-    return local_path
+    # Fallback to /home/pi/photoboot
+    os.makedirs(FALLBACK_DIR, exist_ok=True)
+    try:
+        os.chmod(FALLBACK_DIR, 0o777)
+    except Exception:
+        pass
+
+    fallback_path = os.path.join(FALLBACK_DIR, filename)
+    logger.warning(f"[FALLBACK] /mnt/usb is not mounted or not writable. Photo saved in fallback: {fallback_path}")
+    camera.capture(fallback_path)
+    try:
+        os.chmod(fallback_path, 0o666)
+    except Exception:
+        pass
+    return fallback_path
 
 
 # ---------------------------------------------------------

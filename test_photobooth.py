@@ -21,7 +21,8 @@ from photobooth import (
     CameraController,
     ThermalPrinter,
     save_captured_photo,
-    LOCAL_STORAGE_DIR,
+    is_usb_available,
+    FALLBACK_DIR,
     select_display_device,
     detect_screen_resolution,
     BASE_DOWNLOAD_URL,
@@ -153,7 +154,7 @@ class TestPhotobooth(unittest.TestCase):
         self.assertFalse(success)
 
     def test_storage_save_captured_photo(self):
-        """Verify save_captured_photo saves locally and returns valid file path."""
+        """Verify save_captured_photo saves to USB when available or /home/pi/photoboot on fallback."""
         cam = CameraController()
         filename = f"test_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpeg"
         saved_path = save_captured_photo(cam, filename)
@@ -163,6 +164,10 @@ class TestPhotobooth(unittest.TestCase):
         self.assertGreater(os.path.getsize(saved_path), 500)
         with Image.open(saved_path) as img:
             self.assertEqual(img.format, "JPEG")
+
+        # Verify that if USB is not available, saved_path is in FALLBACK_DIR (/home/pi/photoboot)
+        if not is_usb_available():
+            self.assertTrue(saved_path.startswith(FALLBACK_DIR))
 
 
 if __name__ == "__main__":
