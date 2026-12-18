@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
 Unit tests for Photobooth application logic:
-- Image generation (QR screen and 3-Numbers screen)
-- URL format and QR data validation
+- Image generation (QR screen and 3-Numbers screen across multiple resolutions)
 - Lucky numbers generation rules (3 distinct numbers between 1 and 90)
+- Display device selection (LCD HAT vs HDMI)
 - Storage fallback handling
+- Terminal state safety
 """
 
 import os
+import sys
 import unittest
 from datetime import datetime
 from PIL import Image
@@ -15,28 +17,62 @@ from PIL import Image
 # Import photobooth module
 from photobooth import (
     ScreenGenerator,
-    PhotoboothApp,
+    generate_lucky_numbers,
     CameraController,
     ThermalPrinter,
     get_storage_directory,
-    BASE_DOWNLOAD_URL
+    select_display_device,
+    detect_screen_resolution,
+    BASE_DOWNLOAD_URL,
+    restore_terminal
 )
+
+# Ensure terminal echo is restored
+restore_terminal()
+
 
 class TestPhotobooth(unittest.TestCase):
     def setUp(self):
         self.test_dir = "/tmp/photobooth_test_output"
         os.makedirs(self.test_dir, exist_ok=True)
+        restore_terminal()
+
+    def tearDown(self):
+        restore_terminal()
 
     def test_lucky_numbers_rules(self):
         """Verify that lucky numbers are 3 distinct integers between 1 and 90."""
-        app = PhotoboothApp()
         for _ in range(100):
-            numbers = app.generate_lucky_numbers()
+            numbers = generate_lucky_numbers()
             self.assertEqual(len(numbers), 3)
             self.assertEqual(len(set(numbers)), 3, "Numbers must be unique")
             for num in numbers:
                 self.assertGreaterEqual(num, 1, "Number must be >= 1")
                 self.assertLessEqual(num, 90, "Number must be <= 90")
+
+    def test_display_device_selection_flags_and_env(self):
+        """Verify that display selection honors env variables and arguments."""
+        # Test environment variable override
+        old_env = os.environ.get("FB_DEVICE")
+        try:
+            os.environ["FB_DEVICE"] = "/dev/fb0"
+            self.assertEqual(select_display_device(), "/dev/fb0")
+
+            os.environ["FB_DEVICE"] = "/dev/fb1"
+            self.assertEqual(select_display_device(), "/dev/fb1")
+        finally:
+            if old_env is not None:
+                os.environ["FB_DEVICE"] = old_env
+            else:
+                os.environ.pop("FB_DEVICE", None)
+
+    def test_screen_resolution_defaults(self):
+        """Verify default resolutions assigned to HDMI vs LCD HAT."""
+        w_hat, h_hat = detect_screen_resolution("/dev/fb1")
+        self.assertEqual((w_hat, h_hat), (480, 320))
+
+        w_hdmi, h_hdmi = detect_screen_resolution("/dev/fb0")
+        self.assertEqual((w_hdmi, h_hdmi), (1920, 1080))
 
     def test_qr_screen_generation_various_hat_resolutions(self):
         """Verify QR code screen generates properly on various GPIO LCD HAT resolutions."""
@@ -44,7 +80,7 @@ class TestPhotobooth(unittest.TestCase):
             (480, 320),  # Standard 3.5" GPIO HAT
             (320, 240),  # 2.8" SPI HAT
             (800, 480),  # 5" HAT / DPI
-            (1920, 1080) # Full HD
+            (1920, 1080) # Full HD HDMI
         ]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{timestamp}.jpeg"
@@ -66,7 +102,7 @@ class TestPhotobooth(unittest.TestCase):
             (480, 320),  # Standard 3.5" GPIO HAT
             (320, 240),  # 2.8" SPI HAT
             (800, 480),  # 5" HAT
-            (1920, 1080) # Full HD
+            (1920, 1080) # Full HD HDMI
         ]
         numbers = [7, 42, 89]
 
@@ -95,7 +131,6 @@ class TestPhotobooth(unittest.TestCase):
         """Verify thermal printer gracefully handles missing hardware without throwing."""
         printer = ThermalPrinter(dev_path="/tmp/non_existent_printer_device")
         self.assertFalse(printer.is_ready)
-        # Calling print_ticket should return False without crashing
         success = printer.print_ticket("18/12/2026 15:30:00", "https://example.com/photo.jpeg", [1, 2, 3])
         self.assertFalse(success)
 
@@ -107,4 +142,7 @@ class TestPhotobooth(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    try:
+        unittest.main()
+    finally:
+        restore_terminal()

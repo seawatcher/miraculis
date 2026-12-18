@@ -102,12 +102,37 @@ Per assicurarti che la chiavetta USB venga sempre montata su `/mnt/usb`:
 
 ## ▶️ Test e Avvio Manuale
 
-Per testare l'applicazione direttamente dal terminale:
+Per avviare l'applicazione direttamente dal terminale:
 ```bash
 python3 photobooth.py
 ```
-* Premi il pulsante su GPIO 17 per avviare il ciclo.
-* Per uscire: premi `Ctrl + C`.
+
+All'avvio, un menu interattivo ti chiederà quale schermo utilizzare:
+```text
+======================================================
+           RASPBERRY PI 4 PHOTOBOOTH              
+======================================================
+Seleziona il tipo di schermo collegato:
+  [1] LCD HAT (GPIO) -> /dev/fb1  [DEFAULT]
+  [2] Monitor HDMI   -> /dev/fb0
+======================================================
+Scelta [1/2, Invio per default 1]: 
+```
+
+* Premi **Invio** (o `1`) per usare l'**LCD HAT** (`/dev/fb1`).
+* Premi `2` per usare un monitor **HDMI** (`/dev/fb0`).
+
+Puoi anche bypassare il prompt avviando lo script con i relativi flag:
+```bash
+python3 photobooth.py --hat    # Avvia direttamente con LCD HAT
+python3 photobooth.py --hdmi   # Avvia direttamente con HDMI
+```
+
+* **Simulazione da Mac/PC**: Se eseguito su computer senza Raspberry Pi e senza modulo fotocamera, lo script entra in modalità simulazione interattiva: premi `p` per simulare la pressione del pulsante, `q` per uscire.
+* **Ripristino caratteri terminale**: Lo script include la protezione `stty echo icanon` sia all'avvio che all'uscita (evitando che i caratteri digitati nel terminale diventino invisibili su macOS/Linux in caso di interruzione con Ctrl+C). Se il terminale ha già perso l'echo, basta eseguire una volta:
+  ```bash
+  stty sane
+  ```
 
 ---
 
