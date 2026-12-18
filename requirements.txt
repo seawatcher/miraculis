@@ -1,0 +1,7 @@
+# Python dependencies for Raspberry Pi 4 Photobooth
+Pillow>=9.0.0
+qrcode[pil]>=7.3.1
+gpiozero>=1.6.2
+
+# Thermal Printer support (Version 2)
+python-escpos>=3.0b3

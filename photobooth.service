@@ -1,0 +1,22 @@
+[Unit]
+Description=Raspberry Pi Photobooth Service
+After=multi-user.target
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/pi/miraculis
+ExecStart=/usr/bin/python3 /home/pi/miraculis/photobooth.py
+Restart=always
+RestartSec=5
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+# Environment variables
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
