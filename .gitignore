@@ -1,0 +1,15 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Credentials and secrets
+*.env
+.ftp_credentials*
+
+# Cache and local temp files
+*.png
+*.jpeg
+*.jpg
+.photobooth*
+.uploaded_ledger*

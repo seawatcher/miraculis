@@ -24,6 +24,7 @@ from photobooth import (
     is_usb_available,
     FALLBACK_DIR,
     select_display_device,
+    select_trigger_mode,
     detect_screen_resolution,
     BASE_DOWNLOAD_URL,
     restore_terminal
@@ -67,6 +68,21 @@ class TestPhotobooth(unittest.TestCase):
                 os.environ["FB_DEVICE"] = old_env
             else:
                 os.environ.pop("FB_DEVICE", None)
+
+    def test_trigger_mode_selection(self):
+        """Verify that trigger mode honors env variables and arguments."""
+        old_env = os.environ.get("TRIGGER_MODE")
+        try:
+            os.environ["TRIGGER_MODE"] = "slot"
+            self.assertEqual(select_trigger_mode(), "slot")
+
+            os.environ["TRIGGER_MODE"] = "button"
+            self.assertEqual(select_trigger_mode(), "button")
+        finally:
+            if old_env is not None:
+                os.environ["TRIGGER_MODE"] = old_env
+            else:
+                os.environ.pop("TRIGGER_MODE", None)
 
     def test_screen_resolution_defaults(self):
         """Verify resolution detection and fallback handling."""
@@ -168,6 +184,19 @@ class TestPhotobooth(unittest.TestCase):
         # Verify that if USB is not available, saved_path is in FALLBACK_DIR (/home/pi/photoboot)
         if not is_usb_available():
             self.assertTrue(saved_path.startswith(FALLBACK_DIR))
+
+    def test_ftp_uploader_ledger(self):
+        """Verify ledger tracking and network availability logic."""
+        from ftp_uploader import get_uploaded_ledger, mark_as_uploaded, is_network_available
+        # Check network availability returns boolean
+        net = is_network_available()
+        self.assertIsInstance(net, bool)
+
+        # Check ledger writing
+        test_file = f"test_ledger_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpeg"
+        mark_as_uploaded(test_file)
+        ledger = get_uploaded_ledger()
+        self.assertIn(test_file, ledger)
 
 
 if __name__ == "__main__":

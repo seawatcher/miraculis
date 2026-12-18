@@ -32,6 +32,7 @@ import threading
 import subprocess
 from datetime import datetime
 from pathlib import Path
+from ftp_uploader import upload_single_file, sync_all_pending
 
 # ---------------------------------------------------------
 # Terminal Echo Recovery (prevents hidden characters on macOS/Linux)
@@ -104,6 +105,7 @@ GPIO_PIN_MAP = {
 
 # Preferred button pin (default: 27, recommended for LCD HAT compatibility)
 BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 27))
+COINS_REQUIRED = int(os.environ.get("COINS_REQUIRED", 1))
 USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb")
 
 # Fallback directory if /mnt/usb is not mounted or not writable
@@ -230,6 +232,51 @@ def select_display_device():
     except (EOFError, KeyboardInterrupt):
         print(f"\n[+] Default: LCD HAT ({hat_dev})\n")
         return hat_dev
+    finally:
+        restore_terminal()
+
+
+def select_trigger_mode():
+    """
+    Prompts user to select trigger mechanism (Pushbutton or Slot Coin Acceptor).
+    Can be bypassed via CLI flags (--slot, --coin, --button) or TRIGGER_MODE env var.
+    """
+    env_mode = os.environ.get("TRIGGER_MODE")
+    if env_mode:
+        logger.info(f"Using trigger mode from environment: {env_mode}")
+        return env_mode.lower()
+
+    if "--slot" in sys.argv or "--coin" in sys.argv:
+        logger.info("CLI flag active: Slot Coin Acceptor mode.")
+        return "slot"
+    if "--button" in sys.argv:
+        logger.info("CLI flag active: Pushbutton mode.")
+        return "button"
+
+    if not sys.stdin.isatty():
+        logger.info("Non-interactive session: defaulting to Pushbutton mode.")
+        return "button"
+
+    restore_terminal()
+    print("\n" + "=" * 58)
+    print("           MODALITÀ DI ATTIVAZIONE SCATTO             ")
+    print("=" * 58)
+    print("Seleziona il meccanismo di attivazione:")
+    print("  [1] Pulsante Fisico (Pushbutton)         [DEFAULT]")
+    print("  [2] Gettoniera Arcade (Slot Coin Acceptor)")
+    print("=" * 58)
+
+    try:
+        choice = input("Scelta [1/2, Invio per default 1]: ").strip()
+        if choice == "2":
+            print("[+] Selezionato: Gettoniera Arcade (Slot Coin Acceptor)\n")
+            return "slot"
+        else:
+            print("[+] Selezionato: Pulsante Fisico (Pushbutton)\n")
+            return "button"
+    except (EOFError, KeyboardInterrupt):
+        print("\n[+] Default: Pulsante Fisico\n")
+        return "button"
     finally:
         restore_terminal()
 
@@ -510,9 +557,10 @@ class CameraController:
 # UI Screen Graphics Generator (Pillow)
 # ---------------------------------------------------------
 class ScreenGenerator:
-    def __init__(self, width=480, height=320):
+    def __init__(self, width=480, height=320, trigger_mode="button"):
         self.width = width
         self.height = height
+        self.trigger_mode = trigger_mode
         self._load_fonts()
 
     def _load_fonts(self):
@@ -651,8 +699,11 @@ class ScreenGenerator:
             draw.text((cx - w_n // 2, cy - h_n // 2 - int(ball_radius * 0.1)),
                       num_str, font=self.font_numbers, fill=(255, 255, 255))
 
-        # Clear Instruction: Press button to take a photo
-        footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
+        # Footer Instruction: Adapts to button vs slot coin acceptor
+        if self.trigger_mode == "slot":
+            footer_text = "INSERISCI UN GETTONE PER SCATTARE"
+        else:
+            footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
         bbox_f = draw.textbbox((0, 0), footer_text, font=self.font_sub)
         w_f = bbox_f[2] - bbox_f[0]
         footer_y = min(self.height - int(self.height * 0.12), center_y + ball_radius + ring_width + 12)
@@ -780,13 +831,16 @@ def save_captured_photo(camera, filename):
 
 
 # ---------------------------------------------------------
-# Safe Pushbutton Initializer (Collision Recovery)
+# Safe Pushbutton / Slot Initializer (Collision Recovery)
 # ---------------------------------------------------------
-def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
+def setup_button_safe(callback, preferred_pin=BUTTON_PIN, is_slot_mode=False):
     """
-    Initializes Button on preferred_pin. If preferred_pin is busy (e.g. GPIO 17
+    Initializes input on preferred_pin. If preferred_pin is busy (e.g. GPIO 17
     locked by the LCD HAT touch driver TP_IRQ), gracefully tries candidate pins
     (GPIO 27, 22, 23, 26) without crashing the application.
+
+    For slot mode: uses bounce_time=0.02 (20ms) to capture coin pulses reliably.
+    For button mode: uses bounce_time=0.3 (300ms) for human push debouncing.
     """
     if not GPIO_AVAILABLE:
         return None, None
@@ -795,19 +849,21 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
     seen = set()
     candidate_pins = [x for x in candidate_pins if not (x in seen or seen.add(x))]
 
+    pulse_bounce = 0.02 if is_slot_mode else 0.3
+    device_name = "Gettoniera Arcade (Slot)" if is_slot_mode else "Pulsante Fisico"
+
     for pin in candidate_pins:
         phys_pin = GPIO_PIN_MAP.get(pin, "N/A")
         try:
-            # bounce_time=0.3 to prevent mechanical switch bouncing
-            btn = Button(pin, pull_up=True, bounce_time=0.3)
+            btn = Button(pin, pull_up=True, bounce_time=pulse_bounce)
             btn.when_pressed = callback
-            logger.info(f"[+] Pushbutton successfully bound to GPIO {pin} (Physical Pin {phys_pin})")
+            logger.info(f"[+] {device_name} successfully bound to GPIO {pin} (Physical Pin {phys_pin})")
 
             if pin != preferred_pin:
                 print("\n" + "!" * 64)
                 print(f"[AVVISO HARDWARE] Il pin GPIO {preferred_pin} (Pin 11) è occupato dall'LCD HAT Touch!")
-                print(f"[+] Il pulsante è configurato su: GPIO {pin} (PIN FISICO {phys_pin})")
-                print(f"[+] Collega il pulsante tra il PIN FISICO {phys_pin} e il PIN FISICO 14 (GND)!")
+                print(f"[+] {device_name} configurato su: GPIO {pin} (PIN FISICO {phys_pin})")
+                print(f"[+] Collega il segnale al PIN FISICO {phys_pin} e la massa al PIN FISICO 14 (GND)!")
                 print("!" * 64 + "\n")
             return btn, pin
         except Exception as e:
@@ -821,7 +877,7 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
                 logger.warning(f"Could not claim GPIO {pin}: {err_msg}")
             continue
 
-    logger.error("Could not claim any physical GPIO pin. Running in simulation mode.")
+    logger.error(f"Could not claim any physical GPIO pin for {device_name}. Running in simulation mode.")
     return None, None
 
 
@@ -829,17 +885,19 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
 # Main Photobooth Application
 # ---------------------------------------------------------
 class PhotoboothApp:
-    def __init__(self, fb_dev=None):
+    def __init__(self, fb_dev=None, trigger_mode=None):
         os.makedirs(CACHE_DIR, exist_ok=True)
 
         self.fb_dev = fb_dev if fb_dev else select_display_device()
+        self.trigger_mode = trigger_mode if trigger_mode else select_trigger_mode()
         self.width, self.height = detect_screen_resolution(self.fb_dev)
+        self.current_coins = 0
 
-        logger.info(f"Initialized Display: {self.fb_dev} (Resolution: {self.width}x{self.height})")
+        logger.info(f"Initialized Display: {self.fb_dev} ({self.width}x{self.height}), Mode: {self.trigger_mode.upper()}")
 
         self.display = LCDDisplay(fb_dev=self.fb_dev, width=self.width, height=self.height)
         self.camera = CameraController()
-        self.screen_gen = ScreenGenerator(width=self.width, height=self.height)
+        self.screen_gen = ScreenGenerator(width=self.width, height=self.height, trigger_mode=self.trigger_mode)
         self.printer = ThermalPrinter()
         self.is_busy = False
         self.lock = threading.Lock()
@@ -861,14 +919,26 @@ class PhotoboothApp:
         return generate_lucky_numbers()
 
     def on_button_press(self):
-        """Callback triggered strictly when the pushbutton is pressed."""
+        """Callback triggered strictly when the pushbutton is pressed or coin is inserted."""
+        if self.is_busy:
+            logger.info("Trigger received, but photobooth cycle is currently running. Ignoring.")
+            return
+
+        # Coin counting for slot mode if multiple coins required
+        if self.trigger_mode == "slot" and COINS_REQUIRED > 1:
+            self.current_coins += 1
+            logger.info(f"[SLOT] Coin accepted ({self.current_coins}/{COINS_REQUIRED})")
+            if self.current_coins < COINS_REQUIRED:
+                return
+            self.current_coins = 0
+
         if not self.lock.acquire(blocking=False):
-            logger.info("Button pressed, but photobooth cycle is currently running. Ignoring press.")
+            logger.info("Photobooth is currently busy. Ignoring trigger.")
             return
 
         try:
             self.is_busy = True
-            logger.info(">>> STARTING PHOTOBOOTH CYCLE <<<")
+            logger.info(f">>> STARTING PHOTOBOOTH CYCLE ({self.trigger_mode.upper()} TRIGGERED) <<<")
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = f"{timestamp}.jpeg"
@@ -877,6 +947,13 @@ class PhotoboothApp:
             # Step 1: Capture Photo to Local and USB
             logger.info("Step 1: Capturing photo...")
             photo_path = save_captured_photo(self.camera, filename)
+
+            # Trigger automatic FTP/FTPS upload in background immediately
+            threading.Thread(
+                target=upload_single_file,
+                args=(photo_path,),
+                daemon=True
+            ).start()
 
             # Step 2: Show photo on LCD through fbi for 15 seconds
             logger.info(f"Step 2: Displaying photo for {PHOTO_DISPLAY_SECONDS} seconds...")
@@ -917,7 +994,7 @@ class PhotoboothApp:
                 except Exception:
                     pass
 
-            logger.info(">>> CYCLE COMPLETE. WAITING ON LUCKY NUMBERS UNTIL NEXT BUTTON PRESS <<<")
+            logger.info(">>> CYCLE COMPLETE. WAITING ON LUCKY NUMBERS UNTIL NEXT COIN/BUTTON <<<")
 
         except Exception as e:
             logger.exception(f"Error during photobooth cycle: {e}")
@@ -934,22 +1011,42 @@ class PhotoboothApp:
         self.screen_gen.generate_numbers_screen(initial_numbers, initial_screen)
         self.display.show(initial_screen, blocking_seconds=None)
 
-        # Setup Physical Pushbutton safely (Default Pin 13 / GPIO 27)
-        self.button, self.active_pin = setup_button_safe(self.on_button_press, preferred_pin=BUTTON_PIN)
+        # Launch background sync worker to sync any pending offline photos when network appears
+        def _sync_worker():
+            while self.running:
+                try:
+                    sync_all_pending()
+                except Exception as e:
+                    logger.debug(f"Background sync error: {e}")
+                for _ in range(30):
+                    if not self.running:
+                        break
+                    time.sleep(1)
 
+        threading.Thread(target=_sync_worker, daemon=True).start()
+
+        # Setup Input safely (Default Pin 13 / GPIO 27)
+        self.button, self.active_pin = setup_button_safe(
+            self.on_button_press,
+            preferred_pin=BUTTON_PIN,
+            is_slot_mode=(self.trigger_mode == "slot")
+        )
+
+        dev_desc = "Gettoniera Arcade (inserisci un gettone)" if self.trigger_mode == "slot" else "Pulsante (premi il pulsante)"
         if self.button:
             phys_pin = GPIO_PIN_MAP.get(self.active_pin, "N/A")
-            logger.info(f"Photobooth is RUNNING. Press the button on GPIO {self.active_pin} (Physical Pin {phys_pin}) to start!")
+            logger.info(f"Photobooth is RUNNING ({self.trigger_mode.upper()} mode). {dev_desc} on GPIO {self.active_pin} (Physical Pin {phys_pin}) to start!")
             while self.running:
                 time.sleep(0.5)
         else:
-            logger.warning("No physical GPIO button bound. Running in interactive simulation.")
-            logger.warning("Type 'p' + Enter to simulate button press, 'q' to quit.")
+            logger.warning(f"No physical GPIO bound. Running in interactive simulation for {self.trigger_mode.upper()} mode.")
+            prompt_key = "g=inserisci gettone" if self.trigger_mode == "slot" else "p=premi pulsante"
+            logger.warning(f"Type 'p' (or 'g') + Enter to simulate trigger, 'q' to quit.")
             while self.running:
                 try:
                     restore_terminal()
-                    cmd = input("Command [p=press button, q=quit]: ").strip().lower()
-                    if cmd == 'p':
+                    cmd = input(f"Command [{prompt_key}, q=quit]: ").strip().lower()
+                    if cmd in ('p', 'g'):
                         self.on_button_press()
                     elif cmd == 'q':
                         break

@@ -26,13 +26,26 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
   - **Monitor HDMI**: Risoluzione 1280×720 (mappato su `/dev/fb1`).
 * Il menu all'avvio ti mostrerà le dimensioni e i dispositivi corretti per evitare schermi neri.
 
-### 2. Pulsante Fisico (Pushbutton)
+### 2. Pulsante Fisico o Gettoniera Slot (WANGCL)
+Lo script supporta sia il **pulsante fisico** che la **gettoniera arcade (WANGCL Slot a gettoni)**, selezionabili all'avvio o tramite riga di comando.
+
+#### Collegamento Pulsante Fisico (Pushbutton):
 * **Terminale 1**: **GPIO 27** (Pin fisico **13**)
 * **Terminale 2**: **GND** (Pin fisico **14**)
-* 💡 **Perché spostare il pulsante dal Pin 11 al Pin 13?**
-  - Il pin **GPIO 17 (Pin 11)** è l'interrupt hardware del touchscreen (`TP_IRQ`). Se colleghi il pulsante lì, ogni pressione o contatto a massa invia continue interruzioni al controller touch, mandando lo script in un **ciclo infinito continuo**.
-  - Il pin **GPIO 27 (Pin fisico 13)** è **completamente libero** ed è situato **direttamente a fianco del Pin 14 (GND)**, garantendo un collegamento a 2 fili stabilissimo e senza loop.
-  - Con il pulsante su GPIO 27, il photobooth esegue il ciclo completo (foto ➔ anteprima 15s ➔ QR 15s ➔ 3 numeri) e **si ferma in attesa sui numeri fortunati** fino al prossimo scatto.
+
+#### Collegamento Gettoniera Arcade (WANGCL Slot):
+Il connettore a 4 fili della gettoniera va collegato così:
+1. 🔴 **Filo Rosso (+12V DC)**: Va collegato al positivo **+12V** di un alimentatore esterno a 12V (1A o 2A). *(Non collegarlo al Raspberry Pi!)*
+2. ⚫ **Filo Nero (GND / Massa)**: Va collegato al negativo dell'alimentatore a 12V **E ANCHE** al **Pin fisico 14 (GND)** del Raspberry Pi (massa in comune).
+3. ⚪ **Filo Bianco (COIN Signal)**: È il segnale a impulsi.
+   * Collegalo a **GPIO 27** (Pin fisico **13**).
+   * ⚠️ **Protezione Tensione 12V/3.3V (Consigliata)**: Inserisci un comune **diodo 1N4148** tra il pin 13 del Raspberry Pi e il filo bianco (Anodo verso il Pin 13 del Raspberry Pi, Catodo con la tacca nera verso il filo bianco della gettoniera). Il diodo permette alla gettoniera di tirare il segnale a massa (0V) quando inserisci un gettone, ma impedisce a qualunque tensione a 12V di raggiungere il Raspberry Pi!
+4. 🔘 **Filo Grigio (Counter)**: Non collegato (lasciare isolato).
+
+#### Impostazioni Selettori sulla Gettoniera WANGCL:
+* **Selettore NO / NC**: Impostare su **`NO`** (Normally Open).
+* **Selettore Velocità Impulso (FAST/MED/SLOW)**: Impostare su **`SLOW (100ms)`** o **`MED (50ms)`**.
+* **Gettone Campione**: Inserisci un gettone o moneta nel carrellino laterale a molla della gettoniera per tarare il riconoscimento.
 
 ### 3. Modulo Camera FNK0056B (Sony IMX219)
 * Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4.
@@ -42,8 +55,43 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 * **Destinazione Principale (`/mnt/usb`)**: Quando una chiavetta USB è collegata e montata su `/mnt/usb`, le foto vengono salvate **esclusivamente** sulla chiavetta USB in `/mnt/usb/<TIMESTAMP>.jpeg`.
 * **Fallback Locale (`/home/pi/photoboot`)**: Se `/mnt/usb` non è montata o non è scrivibile, lo script salva la foto in `/home/pi/photoboot/<TIMESTAMP>.jpeg` come backup di sicurezza.
 
-### 5. Stampante Termica USB (Opzionale - Versione 2)
+### 5. Upload Automatico FTPS & Sincronizzazione Offline
+* **Upload Immediato**: Non appena scattata la foto, un thread in background avvia immediatamente l'upload FTPS sicuro verso `federicogiangrandi.com`. L'upload non rallenta e non blocca l'interfaccia a schermo.
+* **Coda Offline**: Se il Raspberry Pi non ha connessione internet al momento dello scatto, la foto viene archiviata nella coda di sincronizzazione.
+* **Sincronizzazione Automatica (`sync_uploader.py`)**:
+  - Non appena la connessione di rete torna disponibile, le foto in sospeso vengono caricate automaticamente sul server.
+  - Può essere eseguito manualmente o come servizio autonomo in background (`--daemon`).
+* **Credenziali**: Salvare in sicurezza nel file `ftp_config.env` (protetto con permessi 600).
+
+### 6. Stampante Termica USB (Opzionale - Versione 2)
 * Collegata via cavo USB (riconosciuta automaticamente come `/dev/usb/lp0`).
+
+---
+
+## 🌐 Configurazione Cartella FTP sul Server Web
+
+Nel pannello di controllo dell'hosting (es. cPanel):
+* Assicurati che l'account FTP `arcade@federicogiangrandi.com` abbia come directory di destinazione:
+  ```text
+  public_html/arcade
+  ```
+  In questo modo, qualsiasi file caricato via FTPS sarà immediatamente accessibile al link pubblico del QR code: `https://www.federicogiangrandi.com/arcade/<TIMESTAMP>.jpeg`.
+
+---
+
+## 🔄 Sincronizzatore Offline in Background (`sync_uploader.py`)
+
+Puoi avviare la sincronizzazione manuale delle foto scattate offline con:
+```bash
+python3 sync_uploader.py
+```
+
+Oppure attivare il demone automatico con systemd:
+```bash
+sudo cp photobooth-sync.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now photobooth-sync.service
+```
 
 ---
 
@@ -105,32 +153,60 @@ Per avviare l'applicazione direttamente dal terminale:
 python3 photobooth.py
 ```
 
-All'avvio, un menu interattivo ti chiederà quale schermo utilizzare:
+All'avvio, due comodi menu ti chiederanno quale schermo e quale trigger utilizzare:
 ```text
-======================================================
-           RASPBERRY PI 4 PHOTOBOOTH              
-======================================================
-Seleziona il tipo di schermo collegato:
-  [1] LCD HAT (GPIO) -> /dev/fb1  [DEFAULT]
-  [2] Monitor HDMI   -> /dev/fb0
-======================================================
+==========================================================
+              RASPBERRY PI 4 PHOTOBOOTH               
+==========================================================
+Seleziona lo schermo per la visualizzazione:
+  [1] LCD HAT (GPIO) -> /dev/fb0 (480x320)  [DEFAULT]
+  [2] Monitor HDMI   -> /dev/fb1 (1280x720)
+==========================================================
+Scelta [1/2, Invio per default 1]: 
+
+==========================================================
+           MODALITÀ DI ATTIVAZIONE SCATTO             
+==========================================================
+Seleziona il meccanismo di attivazione:
+  [1] Pulsante Fisico (Pushbutton)         [DEFAULT]
+  [2] Gettoniera Arcade (Slot Coin Acceptor)
+==========================================================
 Scelta [1/2, Invio per default 1]: 
 ```
 
-* Premi **Invio** (o `1`) per usare l'**LCD HAT** (`/dev/fb1`).
-* Premi `2` per usare un monitor **HDMI** (`/dev/fb0`).
+---
 
-Puoi anche bypassare il prompt avviando lo script con i relativi flag:
+## ⚡ Avvio Diretto da Riga di Comando e Crontab
+
+Puoi bypassare i menu impostando le tue scelte direttamente con i flag:
+
+| Flag Display | Flag Trigger | Descrizione |
+|---|---|---|
+| `--hdmi` | `--slot` | Monitor HDMI + Gettoniera Arcade (consigliato per arcade) |
+| `--hdmi` | `--button` | Monitor HDMI + Pulsante Fisico |
+| `--hat` | `--slot` | LCD HAT (GPIO) + Gettoniera Arcade |
+| `--hat` | `--button` | LCD HAT (GPIO) + Pulsante Fisico |
+
+#### Esempio di Avvio Diretto:
 ```bash
-python3 photobooth.py --hat    # Avvia direttamente con LCD HAT
-python3 photobooth.py --hdmi   # Avvia direttamente con HDMI
+python3 photobooth.py --hdmi --slot
 ```
 
-* **Simulazione da Mac/PC**: Se eseguito su computer senza Raspberry Pi e senza modulo fotocamera, lo script entra in modalità simulazione interattiva: premi `p` per simulare la pressione del pulsante, `q` per uscire.
-* **Ripristino caratteri terminale**: Lo script include la protezione `stty echo icanon` sia all'avvio che all'uscita (evitando che i caratteri digitati nel terminale diventino invisibili su macOS/Linux in caso di interruzione con Ctrl+C). Se il terminale ha già perso l'echo, basta eseguire una volta:
-  ```bash
-  stty sane
-  ```
+---
+
+## ⏰ Configurazione Crontab all'Avvio
+
+Se desideri avviare automaticamente il Photobooth all'accensione del Raspberry Pi tramite **Crontab**:
+
+1. Apri il crontab dell'utente pi:
+   ```bash
+   crontab -e
+   ```
+2. Aggiungi la seguente riga in fondo al file (impostando i flag che preferisci, es. `--hdmi --slot`):
+   ```bash
+   @reboot sleep 10 && /usr/bin/python3 /home/pi/miraculis/photobooth.py --hdmi --slot >> /home/pi/photobooth.log 2>&1
+   ```
+3. Salva e chiudi l'editor. All'accensione, dopo 10 secondi, il photobooth partirà da solo in modalità gettoniera su HDMI!
 
 ---
 
