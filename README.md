@@ -22,27 +22,26 @@ Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
 
 ### 1. Monitor LCD HAT (GPIO)
 * Inserire l'HAT LCD direttamente sul connettore a 40 pin del Raspberry Pi 4.
-* Gli schermi LCD su GPIO (SPI/DPI come Waveshare 3.5", Adafruit PiTFT, Kuman, ecc.) vengono riconosciuti dal kernel Linux come framebuffer secondario **`/dev/fb1`**.
-* Lo script rileva **automaticamente** la presenza di `/dev/fb1` e adatta dinamicamente le grafiche e i testi alla risoluzione nativa del display (ad es. 480x320 o 320x240 leggendola da `/sys/class/graphics/fb1/virtual_size`).
-* *Nota driver LCD*: Assicurati che l'overlay del tuo modello di LCD sia abilitato nel file `/boot/firmware/config.txt` (es. `dtoverlay=waveshare35a:drm` su Bookworm).
+* Gli schermi LCD su GPIO (come Waveshare 3.5", Adafruit PiTFT, Kuman, ecc.) vengono riconosciuti come framebuffer `/dev/fb1` (oppure `/dev/fb0` se abilitati come display principale).
+* **Funzione Touchscreen**: Lo script integra un trigger touchscreen automatico. Puoi toccare lo schermo LCD per scattare una foto, anche senza pulsante fisico!
 
-### 2. Pulsante (Pushbutton)
-* **Terminale 1**: GPIO 17 (Pin fisico **11**)
-* **Terminale 2**: GND (Pin fisico **9**, **14**, o **20**)
-* *Nota con HAT inserito*: Poiché l'HAT LCD copre il connettore a 40 pin:
-  - Se l'HAT dispone di pin pass-through o piazzole a saldare, puoi collegarti direttamente a GPIO 17 e GND.
-  - **Attenzione**: Su alcuni modelli Waveshare 3.5", il pin 17 è condiviso con il segnale `TP_IRQ` (interrupt del touchscreen). Se il touch non è configurato/usato non ci sono conflitti. Se invece preferisci usare un altro pin libero (es. **GPIO 26**, pin 37), puoi specificarlo all'avvio:
-    ```bash
-    BUTTON_PIN=26 python3 photobooth.py
-    ```
-* La resistenza interna di pull-up è gestita via software (Active LOW: quando premuto, chiude a massa).
+### 2. Pulsante Fisico (Pushbutton)
+* **Pin Consigliato**: **GPIO 27** (Pin fisico **13**)
+* **Massa**: **GND** (Pin fisico **14**)
+* 💡 **Perché GPIO 27 anziché GPIO 17?**
+  - Sugli schermi LCD HAT da 3.5 pollici, il pin **GPIO 17 (Pin 11)** è **già riservato dal driver del touchscreen del kernel Linux (segnale `TP_IRQ`)**.
+  - Se si tenta di usare GPIO 17, il sistema restituisce l'errore `lgpio.error: 'GPIO busy'`.
+  - Il pin **GPIO 27 (Pin 13)** è completamente **libero** ed è posizionato **esattamente accanto al Pin 14 (GND)**, rendendo il collegamento del pulsante a 2 fili immediato e pulito.
+  - *Nota*: Lo script tenta prima GPIO 17 (se hai disabilitato il touch in config.txt) e se lo trova occupato passa **automaticamente a GPIO 27** senza andare in crash!
+  - Puoi anche impostare qualsiasi altro pin con: `BUTTON_PIN=22 python3 photobooth.py`
 
 ### 3. Modulo Camera FNK0056B (Sony IMX219)
-* Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4 (quella posta tra la porta micro-HDMI e il jack audio).
-* I contatti argentati devono essere rivolti verso le porte micro-HDMI (retro blu verso la porta audio/ethernet).
+* Collegare il cavo piatto (ribbon cable) alla porta **CAMERA (CSI)** del Raspberry Pi 4.
+* I contatti argentati devono essere rivolti verso le porte micro-HDMI (retro blu verso il jack audio/ethernet).
 
-### 4. Chiavetta USB
-* Inserire una chiavetta formattata in FAT32 o ext4 in una porta USB 3.0 (blu).
+### 4. Salvataggio Foto (USB e Locale)
+* **Chiavetta USB**: Quando è inserita e montata su `/mnt/usb`, le foto vengono salvate direttamente in `/mnt/usb/<TIMESTAMP>.jpeg`.
+* **Copia Locale**: Le foto vengono sempre salvate/copiate anche in `/home/pi/photobooth` (e rese accessibili anche tramite il percorso `/home/pi/photoboot`), in modo da essere sempre disponibili anche se la chiavetta USB non è inserita.
 
 ### 5. Stampante Termica USB (Opzionale - Versione 2)
 * Collegata via cavo USB (riconosciuta automaticamente come `/dev/usb/lp0`).

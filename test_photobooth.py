@@ -20,7 +20,8 @@ from photobooth import (
     generate_lucky_numbers,
     CameraController,
     ThermalPrinter,
-    get_storage_directory,
+    save_captured_photo,
+    LOCAL_STORAGE_DIR,
     select_display_device,
     detect_screen_resolution,
     BASE_DOWNLOAD_URL,
@@ -134,11 +135,17 @@ class TestPhotobooth(unittest.TestCase):
         success = printer.print_ticket("18/12/2026 15:30:00", "https://example.com/photo.jpeg", [1, 2, 3])
         self.assertFalse(success)
 
-    def test_storage_fallback(self):
-        """Verify storage directory falls back safely if /mnt/usb is not writable."""
-        target_dir = get_storage_directory()
-        self.assertTrue(os.path.exists(target_dir))
-        self.assertTrue(os.access(target_dir, os.W_OK))
+    def test_storage_save_captured_photo(self):
+        """Verify save_captured_photo saves locally and returns valid file path."""
+        cam = CameraController()
+        filename = f"test_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpeg"
+        saved_path = save_captured_photo(cam, filename)
+
+        self.assertTrue(os.path.exists(saved_path))
+        self.assertTrue(saved_path.endswith(filename))
+        self.assertGreater(os.path.getsize(saved_path), 500)
+        with Image.open(saved_path) as img:
+            self.assertEqual(img.format, "JPEG")
 
 
 if __name__ == "__main__":

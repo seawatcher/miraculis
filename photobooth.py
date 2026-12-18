@@ -4,12 +4,14 @@ Raspberry Pi 4 Photobooth Script
 Hardware:
   - Raspberry Pi 4
   - FNK0056B Sony IMX219 Camera Module
-  - Pushbutton connected to GPIO 17 and GND
-  - Display: LCD HAT (/dev/fb1) or HDMI (/dev/fb0)
+  - Pushbutton connected to GPIO (default: Pin 13 / GPIO 27, or Pin 11 / GPIO 17 if touch disabled) and GND
+  - Display: LCD HAT (/dev/fb1 or /dev/fb0) or HDMI (/dev/fb0)
+  - Touchscreen trigger (tap screen on LCD HAT to take a photo)
   - Optional: USB Thermal Printer (ESC/POS)
 
-Workflow on Button Press:
+Workflow on Button Press / Screen Tap:
   1. Capture photo from IMX219 camera and save to /mnt/usb/<timestamp>.jpeg
+     (Also copies to /home/pi/photobooth for easy access)
   2. Display the captured photo on LCD via fbi for 15 seconds
   3. Clear LCD screen
   4. Generate and display QR code (linking to download URL) on LCD for 15 seconds
@@ -19,6 +21,7 @@ Workflow on Button Press:
 
 import os
 import sys
+import glob
 import time
 import atexit
 import signal
@@ -46,7 +49,6 @@ def restore_terminal():
     except Exception:
         pass
 
-# Ensure terminal is restored on startup and at exit
 restore_terminal()
 atexit.register(restore_terminal)
 
@@ -76,9 +78,33 @@ except (ImportError, Exception) as e:
 # ---------------------------------------------------------
 # Global Configuration & Defaults
 # ---------------------------------------------------------
-BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 17))   # BCM Pin 17 (Physical Pin 11), other lead to GND
-USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb") # External USB mount point
-LOCAL_FALLBACK_DIR = os.path.expanduser("~/photobooth_photos")
+# BCM Pin to Physical Pin mapping on 40-pin header
+GPIO_PIN_MAP = {
+    17: 11,  # Note: often claimed by LCD HAT Touch IRQ (TP_IRQ)
+    27: 13,  # Recommended: adjacent to Pin 14 GND!
+    22: 15,
+    23: 16,
+    24: 18,
+    25: 22,  # Note: often used for LCD Data/Command
+    26: 37,
+    5:  29,
+    6:  31,
+    13: 33,
+    19: 35,
+    16: 36,
+    20: 38,
+    21: 40
+}
+
+BUTTON_PIN = int(os.environ.get("BUTTON_PIN", 17))
+USB_MOUNT_DIR = os.environ.get("USB_MOUNT_DIR", "/mnt/usb")
+
+# Local storage directories
+if os.path.exists("/home/pi"):
+    LOCAL_STORAGE_DIR = "/home/pi/photobooth"
+else:
+    LOCAL_STORAGE_DIR = os.path.expanduser("~/photobooth")
+
 BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/arcade"
 
 # Durations in seconds
@@ -106,33 +132,32 @@ logger = logging.getLogger("Photobooth")
 # ---------------------------------------------------------
 def select_display_device():
     """
-    Prompts the user to choose between LCD HAT (/dev/fb1) and HDMI (/dev/fb0).
-    In non-interactive environments (or if Enter is pressed), defaults to LCD HAT.
+    Prompts the user to choose between LCD HAT (/dev/fb1 or /dev/fb0) and HDMI (/dev/fb0).
+    In non-interactive environments (or if Enter is pressed), defaults to auto-detected LCD HAT.
     """
-    # Environment variable override
     env_device = os.environ.get("FB_DEVICE")
     if env_device:
         logger.info(f"Using display device from environment variable: {env_device}")
         return env_device
 
-    # CLI flag overrides
     if "--hdmi" in sys.argv:
         return "/dev/fb0"
     if "--hat" in sys.argv or "--lcd" in sys.argv:
-        return "/dev/fb1"
+        return "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
 
-    # Non-interactive session fallback (e.g. systemd daemon)
+    # Default logic: if fb1 exists, HAT is fb1; if only fb0 exists with 480x320/320x240, HAT is fb0
+    default_dev = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
+
     if not sys.stdin.isatty():
-        logger.info("Non-interactive session detected. Defaulting to LCD HAT (/dev/fb1).")
-        return "/dev/fb1"
+        logger.info(f"Non-interactive session detected. Defaulting to: {default_dev}")
+        return default_dev
 
-    # Interactive menu
     restore_terminal()
     print("\n" + "=" * 54)
     print("           RASPBERRY PI 4 PHOTOBOOTH              ")
     print("=" * 54)
     print("Seleziona il tipo di schermo collegato:")
-    print("  [1] LCD HAT (GPIO) -> /dev/fb1  [DEFAULT]")
+    print(f"  [1] LCD HAT (GPIO) -> {default_dev}  [DEFAULT]")
     print("  [2] Monitor HDMI   -> /dev/fb0")
     print("=" * 54)
 
@@ -142,11 +167,11 @@ def select_display_device():
             print("[+] Selezionato: Monitor HDMI (/dev/fb0)\n")
             return "/dev/fb0"
         else:
-            print("[+] Selezionato: LCD HAT (/dev/fb1)\n")
-            return "/dev/fb1"
+            print(f"[+] Selezionato: LCD HAT ({default_dev})\n")
+            return default_dev
     except (EOFError, KeyboardInterrupt):
-        print("\n[+] Default: LCD HAT (/dev/fb1)\n")
-        return "/dev/fb1"
+        print(f"\n[+] Default: LCD HAT ({default_dev})\n")
+        return default_dev
     finally:
         restore_terminal()
 
@@ -170,13 +195,17 @@ def detect_screen_resolution(fb_dev):
         pass
 
     if fb_dev == "/dev/fb0":
-        return 1920, 1080  # Full HD for HDMI
-    return 480, 320        # Standard 3.5" GPIO LCD HAT
+        return 1920, 1080
+    return 480, 320
 
 
 def get_tty_console(fb_dev):
     """Returns TTY console number for HDMI, or None for GPIO HATs to prevent VT ioctl errors."""
     if fb_dev == "/dev/fb0":
+        # Check if fb0 is actually an LCD HAT (resolution 480x320)
+        w, h = detect_screen_resolution(fb_dev)
+        if w <= 800:
+            return None  # LCD HAT on fb0 doesn't need VT console
         return os.environ.get("TTY_CONSOLE", "1")
     return None
 
@@ -486,7 +515,7 @@ class ScreenGenerator:
                       num_str, font=self.font_numbers, fill=(255, 255, 255))
 
         # Footer Instruction
-        footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
+        footer_text = "PREMI IL PULSANTE O TOCCA LO SCHERMO"
         bbox_f = draw.textbbox((0, 0), footer_text, font=self.font_sub)
         w_f = bbox_f[2] - bbox_f[0]
         footer_y = min(self.height - int(self.height * 0.12), center_y + ball_radius + ring_width + 12)
@@ -566,15 +595,149 @@ class ThermalPrinter:
 
 
 # ---------------------------------------------------------
-# Storage Manager
+# Storage Manager (USB /mnt/usb + Local /home/pi/photobooth)
 # ---------------------------------------------------------
-def get_storage_directory():
-    if os.path.exists(USB_MOUNT_DIR) and os.access(USB_MOUNT_DIR, os.W_OK):
-        return USB_MOUNT_DIR
+def save_captured_photo(camera, filename):
+    """
+    Saves photo locally to /home/pi/photobooth and copies to /mnt/usb if mounted.
+    Creates convenience alias /home/pi/photoboot so files are always found.
+    Returns the path of the saved photo for display.
+    """
+    os.makedirs(LOCAL_STORAGE_DIR, exist_ok=True)
+    try:
+        os.chmod(LOCAL_STORAGE_DIR, 0o777)
+    except Exception:
+        pass
 
-    logger.warning(f"USB storage '{USB_MOUNT_DIR}' not writable. Using fallback '{LOCAL_FALLBACK_DIR}'")
-    os.makedirs(LOCAL_FALLBACK_DIR, exist_ok=True)
-    return LOCAL_FALLBACK_DIR
+    # Ensure /home/pi/photoboot alias exists
+    if os.path.exists("/home/pi"):
+        alias_dir = "/home/pi/photoboot"
+        if not os.path.exists(alias_dir):
+            try:
+                os.symlink(LOCAL_STORAGE_DIR, alias_dir)
+            except Exception:
+                try:
+                    os.makedirs(alias_dir, exist_ok=True)
+                    os.chmod(alias_dir, 0o777)
+                except Exception:
+                    pass
+
+    local_path = os.path.join(LOCAL_STORAGE_DIR, filename)
+    camera.capture(local_path)
+    try:
+        os.chmod(local_path, 0o666)
+    except Exception:
+        pass
+
+    # Copy to USB if /mnt/usb is mounted and writable
+    if os.path.exists(USB_MOUNT_DIR) and os.access(USB_MOUNT_DIR, os.W_OK):
+        usb_path = os.path.join(USB_MOUNT_DIR, filename)
+        try:
+            shutil.copy2(local_path, usb_path)
+            try:
+                os.chmod(usb_path, 0o666)
+            except Exception:
+                pass
+            logger.info(f"[+] Photo copied to external USB: {usb_path}")
+        except Exception as e:
+            logger.warning(f"Could not copy to USB {USB_MOUNT_DIR}: {e}")
+    else:
+        logger.warning(f"USB drive '{USB_MOUNT_DIR}' not mounted/writable. Saved locally: {local_path}")
+
+    return local_path
+
+
+# ---------------------------------------------------------
+# Safe Pushbutton Initializer (Collision Recovery)
+# ---------------------------------------------------------
+def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
+    """
+    Initializes Button on preferred_pin. If preferred_pin is busy (e.g. GPIO 17
+    locked by the LCD HAT touch driver TP_IRQ), gracefully tries candidate pins
+    (GPIO 27, 22, 23, 26) without crashing the application.
+    """
+    if not GPIO_AVAILABLE:
+        return None, None
+
+    candidate_pins = [preferred_pin, 27, 22, 23, 26, 5, 6]
+    seen = set()
+    candidate_pins = [x for x in candidate_pins if not (x in seen or seen.add(x))]
+
+    for pin in candidate_pins:
+        phys_pin = GPIO_PIN_MAP.get(pin, "N/A")
+        try:
+            btn = Button(pin, pull_up=True, bounce_time=0.2)
+            btn.when_pressed = callback
+            logger.info(f"[+] Pushbutton successfully bound to GPIO {pin} (Physical Pin {phys_pin})")
+
+            if pin != preferred_pin:
+                print("\n" + "!" * 64)
+                print(f"[AVVISO HARDWARE] Il pin GPIO {preferred_pin} (Pin 11) è OCCUPATO dal Touch dell'LCD HAT!")
+                print(f"[+] Il pulsante è stato configurato automaticamente su: GPIO {pin} (PIN FISICO {phys_pin})")
+                print(f"[+] Collega il pulsante tra il PIN FISICO {phys_pin} e il PIN FISICO 14 (GND)!")
+                print("!" * 64 + "\n")
+            return btn, pin
+        except Exception as e:
+            err_msg = str(e)
+            if "busy" in err_msg.lower() and pin == 17:
+                print("\n" + "=" * 64)
+                print("[INFO] GPIO 17 (Pin fisico 11) è OCCUPATO dal driver Touch dell'LCD HAT (TP_IRQ).")
+                print("Tentativo automatico su pin libero: GPIO 27 (Pin fisico 13)...")
+                print("=" * 64)
+            else:
+                logger.warning(f"Could not claim GPIO {pin}: {err_msg}")
+            continue
+
+    logger.error("Could not claim any physical GPIO pin. Pushbutton disabled, touch/simulation active.")
+    return None, None
+
+
+# ---------------------------------------------------------
+# Touchscreen Tap Listener
+# ---------------------------------------------------------
+class TouchscreenListener(threading.Thread):
+    """
+    Listens for touchscreen tap events on /dev/input/event*
+    Allows tapping the LCD HAT screen to trigger the photobooth.
+    """
+    def __init__(self, callback):
+        super().__init__(daemon=True)
+        self.callback = callback
+        self.running = True
+        self.touch_device = self._detect_touch_device()
+
+    def _detect_touch_device(self):
+        # Look for touchscreen in /dev/input/event*
+        for dev_path in sorted(glob.glob("/dev/input/event*")):
+            try:
+                base_name = os.path.basename(dev_path)
+                name_file = f"/sys/class/input/{base_name}/device/name"
+                if os.path.exists(name_file):
+                    with open(name_file, "r") as f:
+                        dev_name = f.read().strip().lower()
+                        if any(kw in dev_name for kw in ["touch", "ts", "ads7846", "xpt2046"]):
+                            logger.info(f"Detected touchscreen input device: {dev_path} ({dev_name})")
+                            return dev_path
+            except Exception:
+                pass
+        return None
+
+    def run(self):
+        if not self.touch_device:
+            return
+        logger.info(f"Touchscreen tap trigger active on {self.touch_device}. Tap the screen to take a photo!")
+        try:
+            with open(self.touch_device, "rb") as fd:
+                while self.running:
+                    data = fd.read(24) # Standard Linux input_event
+                    if not data or len(data) < 24:
+                        time.sleep(0.05)
+                        continue
+                    # Debounce and trigger
+                    self.callback()
+                    time.sleep(1.5)
+        except Exception as e:
+            logger.debug(f"Touchscreen listener stopped: {e}")
 
 
 # ---------------------------------------------------------
@@ -584,7 +747,6 @@ class PhotoboothApp:
     def __init__(self, fb_dev=None):
         os.makedirs(CACHE_DIR, exist_ok=True)
 
-        # Select display device (interactive prompt or config)
         self.fb_dev = fb_dev if fb_dev else select_display_device()
         self.width, self.height = detect_screen_resolution(self.fb_dev)
         self.tty = get_tty_console(self.fb_dev)
@@ -598,6 +760,8 @@ class PhotoboothApp:
         self.is_busy = False
         self.lock = threading.Lock()
         self.running = True
+        self.button = None
+        self.active_pin = None
 
         signal.signal(signal.SIGINT, self._handle_exit)
         signal.signal(signal.SIGTERM, self._handle_exit)
@@ -613,9 +777,9 @@ class PhotoboothApp:
         return generate_lucky_numbers()
 
     def on_button_press(self):
-        """Callback triggered when the pushbutton is pressed."""
+        """Callback triggered when the pushbutton is pressed or screen is tapped."""
         if not self.lock.acquire(blocking=False):
-            logger.info("Button pressed, but photobooth is currently busy. Ignoring press.")
+            logger.info("Trigger received, but photobooth is currently busy. Ignoring press.")
             return
 
         try:
@@ -624,13 +788,11 @@ class PhotoboothApp:
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = f"{timestamp}.jpeg"
-            storage_dir = get_storage_directory()
-            photo_path = os.path.join(storage_dir, filename)
             download_url = f"{BASE_DOWNLOAD_URL}/{filename}"
 
-            # Step 1: Capture Photo
+            # Step 1: Capture Photo to Local and USB
             logger.info("Step 1: Capturing photo...")
-            self.camera.capture(photo_path)
+            photo_path = save_captured_photo(self.camera, filename)
 
             # Step 2: Show photo on LCD through fbi for 15 seconds
             logger.info(f"Step 2: Displaying photo for {PHOTO_DISPLAY_SECONDS} seconds...")
@@ -679,16 +841,21 @@ class PhotoboothApp:
         self.screen_gen.generate_numbers_screen(initial_numbers, initial_screen)
         self.display.show(initial_screen, blocking_seconds=None)
 
-        if GPIO_AVAILABLE:
-            logger.info(f"Setting up pushbutton on GPIO pin {BUTTON_PIN} (internal pull-up enabled)...")
-            btn = Button(BUTTON_PIN, pull_up=True, bounce_time=0.2)
-            btn.when_pressed = self.on_button_press
-            logger.info("Photobooth is RUNNING. Press the button on GPIO 17 to start!")
+        # 1. Setup Touchscreen Trigger (if present)
+        touch_listener = TouchscreenListener(self.on_button_press)
+        touch_listener.start()
 
+        # 2. Setup Physical Pushbutton safely
+        self.button, self.active_pin = setup_button_safe(self.on_button_press, preferred_pin=BUTTON_PIN)
+
+        if self.button:
+            phys_pin = GPIO_PIN_MAP.get(self.active_pin, "N/A")
+            logger.info(f"Photobooth is RUNNING. Press the button on GPIO {self.active_pin} (Physical Pin {phys_pin}) or TAP the screen to start!")
             while self.running:
                 time.sleep(0.5)
         else:
-            logger.warning("Simulated interactive mode. Type 'p' + Enter to simulate button press, 'q' to quit.")
+            logger.warning("No physical GPIO button bound. Running with Touchscreen / Interactive Simulation.")
+            logger.warning("Type 'p' + Enter to simulate button press, 'q' to quit.")
             while self.running:
                 try:
                     restore_terminal()
