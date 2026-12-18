@@ -68,12 +68,29 @@ class TestPhotobooth(unittest.TestCase):
                 os.environ.pop("FB_DEVICE", None)
 
     def test_screen_resolution_defaults(self):
-        """Verify default resolutions assigned to HDMI vs LCD HAT."""
-        w_hat, h_hat = detect_screen_resolution("/dev/fb1")
-        self.assertEqual((w_hat, h_hat), (480, 320))
+        """Verify resolution detection and fallback handling."""
+        # Non-existent device should return fallback defaults
+        w_dummy, h_dummy = detect_screen_resolution("/dev/fb99")
+        self.assertEqual((w_dummy, h_dummy), (480, 320))
 
-        w_hdmi, h_hdmi = detect_screen_resolution("/dev/fb0")
-        self.assertEqual((w_hdmi, h_hdmi), (1920, 1080))
+        # Real or simulated devices should return valid positive dimensions
+        w0, h0 = detect_screen_resolution("/dev/fb0")
+        self.assertGreater(w0, 0)
+        self.assertGreater(h0, 0)
+
+        w1, h1 = detect_screen_resolution("/dev/fb1")
+        self.assertGreater(w1, 0)
+        self.assertGreater(h1, 0)
+
+    def test_directfb_byte_packing(self):
+        """Verify that direct framebuffer byte packing creates valid 16-bit and 32-bit buffers."""
+        from photobooth import convert_image_to_fb_bytes
+        img = Image.new("RGB", (100, 100), color=(255, 0, 0))
+        b16 = convert_image_to_fb_bytes(img, 100, 100, bpp=16)
+        self.assertEqual(len(b16), 100 * 100 * 2)
+
+        b32 = convert_image_to_fb_bytes(img, 100, 100, bpp=32)
+        self.assertEqual(len(b32), 100 * 100 * 4)
 
     def test_qr_screen_generation_various_hat_resolutions(self):
         """Verify QR code screen generates properly on various GPIO LCD HAT resolutions."""

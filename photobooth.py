@@ -6,17 +6,18 @@ Hardware:
   - FNK0056B Sony IMX219 Camera Module
   - Pushbutton connected to GPIO (default: Pin 13 / GPIO 27, or Pin 11 / GPIO 17 if touch disabled) and GND
   - Display: LCD HAT (/dev/fb1 or /dev/fb0) or HDMI (/dev/fb0)
+  - Direct Framebuffer Rendering (RGB565 / BGRX) + fbi fallback
   - Touchscreen trigger (tap screen on LCD HAT to take a photo)
   - Optional: USB Thermal Printer (ESC/POS)
 
 Workflow on Button Press / Screen Tap:
   1. Capture photo from IMX219 camera and save to /mnt/usb/<timestamp>.jpeg
      (Also copies to /home/pi/photobooth for easy access)
-  2. Display the captured photo on LCD via fbi for 15 seconds
+  2. Display the captured photo on LCD/HDMI for 15 seconds
   3. Clear LCD screen
-  4. Generate and display QR code (linking to download URL) on LCD for 15 seconds
+  4. Generate and display QR code (linking to download URL) for 15 seconds
      (Prints ticket if thermal printer is connected)
-  5. Display 3 random numbers between 1 and 90 on LCD until the next button press
+  5. Display 3 random numbers between 1 and 90 until next button press
 """
 
 import os
@@ -32,7 +33,6 @@ import threading
 import subprocess
 from datetime import datetime
 from pathlib import Path
-
 
 # ---------------------------------------------------------
 # Terminal Echo Recovery (prevents hidden characters on macOS/Linux)
@@ -65,6 +65,13 @@ except ImportError:
     print("Please install them with: pip install Pillow qrcode[pil]")
     sys.exit(1)
 
+# NumPy (for ultra-fast framebuffer pixel packing)
+try:
+    import numpy as np
+    NUMPY_AVAILABLE = True
+except ImportError:
+    NUMPY_AVAILABLE = False
+
 # GPIO Zero (Raspberry Pi GPIO)
 try:
     from gpiozero import Button
@@ -78,14 +85,13 @@ except (ImportError, Exception) as e:
 # ---------------------------------------------------------
 # Global Configuration & Defaults
 # ---------------------------------------------------------
-# BCM Pin to Physical Pin mapping on 40-pin header
 GPIO_PIN_MAP = {
     17: 11,  # Note: often claimed by LCD HAT Touch IRQ (TP_IRQ)
     27: 13,  # Recommended: adjacent to Pin 14 GND!
     22: 15,
     23: 16,
     24: 18,
-    25: 22,  # Note: often used for LCD Data/Command
+    25: 22,
     26: 37,
     5:  29,
     6:  31,
@@ -130,52 +136,6 @@ logger = logging.getLogger("Photobooth")
 # ---------------------------------------------------------
 # Display Selection & Resolution Detection
 # ---------------------------------------------------------
-def select_display_device():
-    """
-    Prompts the user to choose between LCD HAT (/dev/fb1 or /dev/fb0) and HDMI (/dev/fb0).
-    In non-interactive environments (or if Enter is pressed), defaults to auto-detected LCD HAT.
-    """
-    env_device = os.environ.get("FB_DEVICE")
-    if env_device:
-        logger.info(f"Using display device from environment variable: {env_device}")
-        return env_device
-
-    if "--hdmi" in sys.argv:
-        return "/dev/fb0"
-    if "--hat" in sys.argv or "--lcd" in sys.argv:
-        return "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
-
-    # Default logic: if fb1 exists, HAT is fb1; if only fb0 exists with 480x320/320x240, HAT is fb0
-    default_dev = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
-
-    if not sys.stdin.isatty():
-        logger.info(f"Non-interactive session detected. Defaulting to: {default_dev}")
-        return default_dev
-
-    restore_terminal()
-    print("\n" + "=" * 54)
-    print("           RASPBERRY PI 4 PHOTOBOOTH              ")
-    print("=" * 54)
-    print("Seleziona il tipo di schermo collegato:")
-    print(f"  [1] LCD HAT (GPIO) -> {default_dev}  [DEFAULT]")
-    print("  [2] Monitor HDMI   -> /dev/fb0")
-    print("=" * 54)
-
-    try:
-        choice = input("Scelta [1/2, Invio per default 1]: ").strip()
-        if choice == "2":
-            print("[+] Selezionato: Monitor HDMI (/dev/fb0)\n")
-            return "/dev/fb0"
-        else:
-            print(f"[+] Selezionato: LCD HAT ({default_dev})\n")
-            return default_dev
-    except (EOFError, KeyboardInterrupt):
-        print(f"\n[+] Default: LCD HAT ({default_dev})\n")
-        return default_dev
-    finally:
-        restore_terminal()
-
-
 def detect_screen_resolution(fb_dev):
     """Detects resolution from sysfs or uses appropriate defaults based on selected display."""
     env_w = os.environ.get("SCREEN_WIDTH")
@@ -199,15 +159,62 @@ def detect_screen_resolution(fb_dev):
     return 480, 320
 
 
-def get_tty_console(fb_dev):
-    """Returns TTY console number for HDMI, or None for GPIO HATs to prevent VT ioctl errors."""
-    if fb_dev == "/dev/fb0":
-        # Check if fb0 is actually an LCD HAT (resolution 480x320)
-        w, h = detect_screen_resolution(fb_dev)
-        if w <= 800:
-            return None  # LCD HAT on fb0 doesn't need VT console
-        return os.environ.get("TTY_CONSOLE", "1")
-    return None
+def select_display_device():
+    """
+    Prompts the user to choose between LCD HAT and HDMI.
+    Auto-detects whether the HAT is on fb1 or fb0 based on resolution.
+    """
+    env_device = os.environ.get("FB_DEVICE")
+    if env_device:
+        logger.info(f"Using display device from environment variable: {env_device}")
+        return env_device
+
+    # Find which framebuffer is likely the LCD HAT and which is HDMI
+    fb0_res = detect_screen_resolution("/dev/fb0") if os.path.exists("/dev/fb0") else (0, 0)
+    fb1_res = detect_screen_resolution("/dev/fb1") if os.path.exists("/dev/fb1") else (0, 0)
+
+    # If fb0 has typical HAT resolution (<= 800 width, like 480x320)
+    if fb0_res[0] > 0 and fb0_res[0] <= 800:
+        hat_dev = "/dev/fb0"
+        hdmi_dev = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
+    elif os.path.exists("/dev/fb1"):
+        hat_dev = "/dev/fb1"
+        hdmi_dev = "/dev/fb0"
+    else:
+        hat_dev = "/dev/fb0"
+        hdmi_dev = "/dev/fb0"
+
+    if "--hdmi" in sys.argv:
+        return hdmi_dev
+    if "--hat" in sys.argv or "--lcd" in sys.argv:
+        return hat_dev
+
+    if not sys.stdin.isatty():
+        logger.info(f"Non-interactive session detected. Defaulting to: {hat_dev}")
+        return hat_dev
+
+    restore_terminal()
+    print("\n" + "=" * 54)
+    print("           RASPBERRY PI 4 PHOTOBOOTH              ")
+    print("=" * 54)
+    print("Seleziona lo schermo per la visualizzazione:")
+    print(f"  [1] LCD HAT (GPIO) -> {hat_dev}  [DEFAULT]")
+    print(f"  [2] Monitor HDMI   -> {hdmi_dev}")
+    print("=" * 54)
+
+    try:
+        choice = input("Scelta [1/2, Invio per default 1]: ").strip()
+        if choice == "2":
+            print(f"[+] Selezionato: Monitor HDMI ({hdmi_dev})\n")
+            return hdmi_dev
+        else:
+            print(f"[+] Selezionato: LCD HAT ({hat_dev})\n")
+            return hat_dev
+    except (EOFError, KeyboardInterrupt):
+        print(f"\n[+] Default: LCD HAT ({hat_dev})\n")
+        return hat_dev
+    finally:
+        restore_terminal()
 
 
 # ---------------------------------------------------------
@@ -219,13 +226,134 @@ def generate_lucky_numbers():
 
 
 # ---------------------------------------------------------
-# Display Controller (Linux Framebuffer fbi)
+# Direct Framebuffer Renderer (Pure Python / NumPy)
+# ---------------------------------------------------------
+def convert_image_to_fb_bytes(img, width, height, bpp=16):
+    """
+    Converts PIL Image to exact binary pixel data for the Linux Framebuffer.
+    Supports 16-bit (RGB565 Little Endian) and 32-bit (BGRX/BGRA).
+    """
+    if img.size != (width, height):
+        img = img.resize((width, height), Image.Resampling.LANCZOS)
+    img = img.convert("RGB")
+
+    if bpp == 16:
+        # 16-bit RGB565 Little Endian
+        if NUMPY_AVAILABLE:
+            arr = np.array(img, dtype=np.uint16)
+            r = (arr[:, :, 0] >> 3) << 11
+            g = (arr[:, :, 1] >> 2) << 5
+            b = arr[:, :, 2] >> 3
+            return (r | g | b).astype("<u2").tobytes()
+        else:
+            pixels = img.tobytes()
+            raw = bytearray(width * height * 2)
+            idx = 0
+            for i in range(0, len(pixels), 3):
+                val = ((pixels[i] >> 3) << 11) | ((pixels[i + 1] >> 2) << 5) | (pixels[i + 2] >> 3)
+                raw[idx] = val & 0xFF
+                raw[idx + 1] = (val >> 8) & 0xFF
+                idx += 2
+            return bytes(raw)
+
+    elif bpp == 32:
+        # 32-bit BGRX (Standard Linux Framebuffer 32-bit format)
+        if NUMPY_AVAILABLE:
+            arr = np.array(img, dtype=np.uint8)
+            bgrx = np.zeros((height, width, 4), dtype=np.uint8)
+            bgrx[:, :, 0] = arr[:, :, 2]  # Blue
+            bgrx[:, :, 1] = arr[:, :, 1]  # Green
+            bgrx[:, :, 2] = arr[:, :, 0]  # Red
+            return bgrx.tobytes()
+        else:
+            r, g, b = img.split()
+            b_data = b.tobytes()
+            g_data = g.tobytes()
+            r_data = r.tobytes()
+            raw = bytearray(width * height * 4)
+            for i in range(width * height):
+                idx = i * 4
+                raw[idx] = b_data[i]
+                raw[idx + 1] = g_data[i]
+                raw[idx + 2] = r_data[i]
+            return bytes(raw)
+
+    # 24-bit fallback
+    return img.tobytes()
+
+
+def write_framebuffer_direct(image_path, fb_dev, width, height):
+    """
+    Directly writes pixel data to /dev/fbX without needing fbi or VT console.
+    Works seamlessly over SSH, background services, and local terminals.
+    """
+    if not os.path.exists(fb_dev):
+        return False
+
+    fb_num = fb_dev.replace("/dev/fb", "").strip()
+    bpp = 16
+    try:
+        bpp_file = f"/sys/class/graphics/fb{fb_num}/bits_per_pixel"
+        if os.path.exists(bpp_file):
+            with open(bpp_file, "r") as f:
+                bpp = int(f.read().strip())
+    except Exception:
+        pass
+
+    try:
+        img = Image.open(image_path)
+        raw_bytes = convert_image_to_fb_bytes(img, width, height, bpp)
+        with open(fb_dev, "wb") as fb:
+            fb.write(raw_bytes)
+            fb.flush()
+        logger.info(f"[DirectFB] Successfully rendered {image_path} to {fb_dev} ({width}x{height}, {bpp}bpp)")
+        return True
+    except PermissionError:
+        logger.error(f"[DirectFB] Permission Denied on {fb_dev}! Run: sudo chmod 666 {fb_dev} or run with sudo.")
+        return False
+    except Exception as e:
+        logger.warning(f"[DirectFB] Error writing to {fb_dev}: {e}")
+        return False
+
+
+def clear_framebuffer_direct(fb_dev, width, height):
+    """Clears framebuffer to pure black instantly."""
+    if not os.path.exists(fb_dev):
+        return False
+    fb_num = fb_dev.replace("/dev/fb", "").strip()
+    bpp = 16
+    try:
+        bpp_file = f"/sys/class/graphics/fb{fb_num}/bits_per_pixel"
+        if os.path.exists(bpp_file):
+            with open(bpp_file, "r") as f:
+                bpp = int(f.read().strip())
+    except Exception:
+        pass
+
+    try:
+        bytes_per_pixel = bpp // 8
+        black_bytes = b"\x00" * (width * height * bytes_per_pixel)
+        with open(fb_dev, "wb") as fb:
+            fb.write(black_bytes)
+            fb.flush()
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------
+# Display Controller (Hybrid DirectFB + fbi fallback)
 # ---------------------------------------------------------
 class LCDDisplay:
-    def __init__(self, fb_dev="/dev/fb1", tty=None):
+    def __init__(self, fb_dev="/dev/fb1", width=480, height=320):
         self.fb_dev = fb_dev
-        self.tty = tty
+        self.width = width
+        self.height = height
         self.current_process = None
+
+        # Ensure permissions if possible
+        if os.path.exists(self.fb_dev) and not os.access(self.fb_dev, os.W_OK):
+            os.system(f"chmod 666 {self.fb_dev} 2>/dev/null")
 
     def kill_fbi(self):
         """Terminates any running fbi instance."""
@@ -246,17 +374,22 @@ class LCDDisplay:
     def clear(self):
         """Clears the LCD screen completely."""
         self.kill_fbi()
-        black_img_path = os.path.join(CACHE_DIR, "black.png")
-        if not os.path.exists(black_img_path):
-            img = Image.new("RGB", (480, 320), color=(0, 0, 0))
-            img.save(black_img_path)
-        self.show(black_img_path, blocking_seconds=0.2)
+        # Direct zeroing of framebuffer
+        if clear_framebuffer_direct(self.fb_dev, self.width, self.height):
+            logger.info(f"LCD cleared to black on {self.fb_dev}")
+        else:
+            black_img_path = os.path.join(CACHE_DIR, "black.png")
+            if not os.path.exists(black_img_path):
+                img = Image.new("RGB", (self.width, self.height), color=(0, 0, 0))
+                img.save(black_img_path)
+            self.show(black_img_path, blocking_seconds=0.2)
         self.kill_fbi()
 
     def show(self, image_path, blocking_seconds=None):
         """
-        Displays an image using fbi.
-        If blocking_seconds is provided, waits for that duration, then clears.
+        Displays an image on screen.
+        1. Uses DirectFB (direct write into framebuffer memory) for guaranteed instant display.
+        2. Also triggers fbi with -T 1 as backup.
         """
         self.kill_fbi()
 
@@ -264,34 +397,30 @@ class LCDDisplay:
             logger.error(f"Image not found: {image_path}")
             return
 
-        cmd = [
-            "fbi",
-            "-d", self.fb_dev,
-            "--noverbose",
-            "-a",
-            str(image_path)
-        ]
-        if self.tty is not None:
-            cmd.insert(3, "-T")
-            cmd.insert(4, str(self.tty))
+        # 1. Primary method: Direct Framebuffer write
+        direct_ok = write_framebuffer_direct(image_path, self.fb_dev, self.width, self.height)
 
-        logger.info(f"Showing image: {image_path} on {self.fb_dev} (blocking={blocking_seconds}s)")
+        # 2. Secondary method: fbi fallback
+        # Always use -T 1 to avoid 'ioctl VT_GETSTATE' error over SSH
+        if shutil.which("fbi"):
+            cmd = ["fbi", "-d", self.fb_dev, "-T", "1", "--noverbose", "-a", str(image_path)]
+            try:
+                self.current_process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE
+                )
+                time.sleep(0.1)
+                if self.current_process.poll() is not None and self.current_process.returncode != 0:
+                    _, err = self.current_process.communicate()
+                    err_text = err.decode().strip()
+                    logger.debug(f"fbi fallback exited ({self.current_process.returncode}): {err_text}")
+            except Exception as e:
+                logger.debug(f"fbi launch error: {e}")
+        elif not direct_ok:
+            logger.warning("[SIMULATION] Neither DirectFB nor fbi available. Simulating display.")
 
-        try:
-            self.current_process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
-        except FileNotFoundError:
-            logger.warning("[SIMULATION] 'fbi' binary not found on this system. Simulating display.")
-            if blocking_seconds and blocking_seconds > 0:
-                logger.info(f"[SIMULATION] Image displayed for {blocking_seconds}s...")
-                try:
-                    time.sleep(blocking_seconds)
-                except KeyboardInterrupt:
-                    pass
-            return
+        logger.info(f"Showing image: {image_path} on {self.fb_dev} (duration={blocking_seconds}s)")
 
         if blocking_seconds and blocking_seconds > 0:
             try:
@@ -609,7 +738,6 @@ def save_captured_photo(camera, filename):
     except Exception:
         pass
 
-    # Ensure /home/pi/photoboot alias exists
     if os.path.exists("/home/pi"):
         alias_dir = "/home/pi/photoboot"
         if not os.path.exists(alias_dir):
@@ -629,7 +757,6 @@ def save_captured_photo(camera, filename):
     except Exception:
         pass
 
-    # Copy to USB if /mnt/usb is mounted and writable
     if os.path.exists(USB_MOUNT_DIR) and os.access(USB_MOUNT_DIR, os.W_OK):
         usb_path = os.path.join(USB_MOUNT_DIR, filename)
         try:
@@ -696,10 +823,6 @@ def setup_button_safe(callback, preferred_pin=BUTTON_PIN):
 # Touchscreen Tap Listener
 # ---------------------------------------------------------
 class TouchscreenListener(threading.Thread):
-    """
-    Listens for touchscreen tap events on /dev/input/event*
-    Allows tapping the LCD HAT screen to trigger the photobooth.
-    """
     def __init__(self, callback):
         super().__init__(daemon=True)
         self.callback = callback
@@ -707,7 +830,6 @@ class TouchscreenListener(threading.Thread):
         self.touch_device = self._detect_touch_device()
 
     def _detect_touch_device(self):
-        # Look for touchscreen in /dev/input/event*
         for dev_path in sorted(glob.glob("/dev/input/event*")):
             try:
                 base_name = os.path.basename(dev_path)
@@ -729,11 +851,10 @@ class TouchscreenListener(threading.Thread):
         try:
             with open(self.touch_device, "rb") as fd:
                 while self.running:
-                    data = fd.read(24) # Standard Linux input_event
+                    data = fd.read(24)
                     if not data or len(data) < 24:
                         time.sleep(0.05)
                         continue
-                    # Debounce and trigger
                     self.callback()
                     time.sleep(1.5)
         except Exception as e:
@@ -749,11 +870,10 @@ class PhotoboothApp:
 
         self.fb_dev = fb_dev if fb_dev else select_display_device()
         self.width, self.height = detect_screen_resolution(self.fb_dev)
-        self.tty = get_tty_console(self.fb_dev)
 
-        logger.info(f"Initialized Display: {self.fb_dev} (Resolution: {self.width}x{self.height}, TTY: {self.tty})")
+        logger.info(f"Initialized Display: {self.fb_dev} (Resolution: {self.width}x{self.height})")
 
-        self.display = LCDDisplay(fb_dev=self.fb_dev, tty=self.tty)
+        self.display = LCDDisplay(fb_dev=self.fb_dev, width=self.width, height=self.height)
         self.camera = CameraController()
         self.screen_gen = ScreenGenerator(width=self.width, height=self.height)
         self.printer = ThermalPrinter()
