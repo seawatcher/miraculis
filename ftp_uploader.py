@@ -25,10 +25,10 @@ CONFIG_FILE = SCRIPT_DIR / "ftp_config.env"
 def load_config():
     config = {
         "FTP_HOST": "federicogiangrandi.com",
-        "FTP_USER": "arcade@federicogiangrandi.com",
-        "FTP_PASS": "nI5yMgDn{h33",
+        "FTP_USER": "miraculis@federicogiangrandi.com",
+        "FTP_PASS": "^RXPZ2,Bh#0z",
         "FTP_SECURE": "true",
-        "FTP_REMOTE_DIR": ""
+        "FTP_REMOTE_DIR": "/home/federicogiangran/public_html/miraculis"
     }
     # Load from ftp_config.env if present
     if CONFIG_FILE.exists():

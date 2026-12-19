@@ -4,8 +4,7 @@ __pycache__/
 *$py.class
 
 # Credentials and secrets
-*.env
-.ftp_credentials*
+
 
 # Cache and local temp files
 *.png
@@ -13,3 +12,17 @@ __pycache__/
 *.jpg
 .photobooth*
 .uploaded_ledger*
+
+# Secret files (added by Tokalator)
+.env*
+!.env.example
+*.pem
+*.key
+id_rsa*
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+.npmrc
+.pypirc
+token.json

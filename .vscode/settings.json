@@ -1,0 +1,24 @@
+{
+  "search.exclude": {
+    "**/.env": true,
+    "**/.env.*": true,
+    "**/.env.local": true,
+    "**/.env.production": true,
+    "**/*.pem": true,
+    "**/*.key": true,
+    "**/id_rsa*": true,
+    "**/*.p12": true,
+    "**/*.pfx": true,
+    "**/credentials.json": true,
+    "**/service-account*.json": true,
+    "**/.npmrc": true,
+    "**/.pypirc": true,
+    "**/*.keystore": true,
+    "**/.htpasswd": true,
+    "**/.netrc": true,
+    "**/secrets.yml": true,
+    "**/secrets.yaml": true,
+    "**/*.jks": true,
+    "**/token.json": true
+  }
+}
