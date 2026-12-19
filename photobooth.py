@@ -114,7 +114,7 @@ if os.path.exists("/home/pi"):
 else:
     FALLBACK_DIR = os.path.expanduser("~/photoboot")
 
-BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/arcade"
+BASE_DOWNLOAD_URL = "https://www.federicogiangrandi.com/miraculis"
 
 # Durations in seconds
 PHOTO_DISPLAY_SECONDS = 15
