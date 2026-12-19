@@ -701,7 +701,7 @@ class ScreenGenerator:
 
         # Footer Instruction: Adapts to button vs slot coin acceptor
         if self.trigger_mode == "slot":
-            footer_text = "INSERISCI UN GETTONE PER SCATTARE"
+            footer_text = "INSERISCI UN GETTONE PER SCATTARE UNA NUOVA FOTO"
         else:
             footer_text = "PREMI IL PULSANTE PER UNA NUOVA FOTO"
         bbox_f = draw.textbbox((0, 0), footer_text, font=self.font_sub)
