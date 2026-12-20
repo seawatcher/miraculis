@@ -259,3 +259,15 @@ l'ultimo step della sequenza rimane a video sino alla successiva richiesta (inse
 Manca la stampante
 
 │  To resume this session: gemini --resume 02dfe0c6-be28-4c2d-a0cd-c7797e908f79
+
+
+
+Prime modifiche per capire audio:
+
+Quando si preme il bottone o si inserisce la moneta si deve sentire l'audio
+home/pi/miraculis/sound/01_coin.mp3
+Mentre la camera scatta la foto si deve sentire l'audio
+home/pi/miraculis/sound/02_countdown.mp3
+Quando la foto compare a schermo si deve sentire l'audio
+home/pi/miraculis/sound/03_on_photo.mp3
+l'audio si interrompe e cambia quando cambia lo stato (l'audio non deve terminare)

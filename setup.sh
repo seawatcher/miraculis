@@ -18,10 +18,12 @@ apt-get update
 
 # Install required system packages
 # fbi: framebuffer image viewer
+# mpg123: audio player for arcade sounds (coin, countdown, photo)
 # libcamera-apps / rpicam-apps: for FNK0056B IMX219 camera
 # fonts-dejavu: TrueType fonts for Pillow graphics
 apt-get install -y \
     fbi \
+    mpg123 \
     python3 \
     python3-pip \
     python3-pil \
@@ -51,8 +53,8 @@ mkdir -p /mnt/usb
 chmod 777 /mnt/usb
 
 # Grant user permissions for framebuffer, tty, camera and thermal printer
-echo "[+] Adding $CURRENT_USER to video, tty, and dialout/lp groups..."
-usermod -a -G video,tty,dialout,lp "$CURRENT_USER" || true
+echo "[+] Adding $CURRENT_USER to video, tty, audio, and dialout/lp groups..."
+usermod -a -G video,tty,audio,dialout,lp "$CURRENT_USER" || true
 
 # Ensure framebuffer devices (/dev/fb0, /dev/fb1 for GPIO LCD HAT) and /dev/tty1 are accessible
 chmod 666 /dev/fb0 /dev/fb1 2>/dev/null || true

@@ -19,6 +19,7 @@ from photobooth import (
     ScreenGenerator,
     generate_lucky_numbers,
     CameraController,
+    AudioController,
     ThermalPrinter,
     save_captured_photo,
     is_usb_available,
@@ -197,6 +198,28 @@ class TestPhotobooth(unittest.TestCase):
         mark_as_uploaded(test_file)
         ledger = get_uploaded_ledger()
         self.assertIn(test_file, ledger)
+
+    def test_audio_controller(self):
+        """Verify that AudioController finds sounds, plays and stops without error."""
+        audio = AudioController()
+        self.assertTrue(audio.sound_dir.exists())
+
+        # Verify all 3 sound files exist
+        for key, fname in AudioController.SOUND_FILES.items():
+            fpath = audio.sound_dir / fname
+            self.assertTrue(fpath.exists(), f"Missing sound file: {fpath}")
+
+        # Test play and stop state transitions
+        audio.play("coin")
+        self.assertIsNotNone(audio.current_process)
+        audio.stop()
+        self.assertIsNone(audio.current_process)
+
+        # Test rapid state transition (countdown -> on_photo -> stop)
+        audio.play("countdown")
+        audio.play("on_photo")
+        audio.stop()
+        self.assertIsNone(audio.current_process)
 
 
 if __name__ == "__main__":

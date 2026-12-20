@@ -491,6 +491,115 @@ class LCDDisplay:
 
 
 # ---------------------------------------------------------
+# Audio Controller (State-driven arcade sound effects)
+# ---------------------------------------------------------
+class AudioController:
+    """
+    Controls non-blocking audio playback for the 3 photobooth states:
+    1) 'coin': sound/01_coin.mp3 (when button is pressed or coin inserted)
+    2) 'countdown': sound/02_countdown.mp3 (while camera is capturing the photo)
+    3) 'on_photo': sound/03_on_photo.mp3 (when the photo appears on screen)
+
+    State transitions immediately interrupt the previous audio without waiting
+    for it to end naturally.
+    """
+    SOUND_FILES = {
+        "coin": "01_coin.mp3",
+        "countdown": "02_countdown.mp3",
+        "on_photo": "03_on_photo.mp3"
+    }
+
+    def __init__(self, sound_dir=None):
+        self.current_process = None
+        self.lock = threading.Lock()
+        self.player_cmd = self._detect_player()
+        self.sound_dir = self._find_sound_dir(sound_dir)
+        logger.info(f"AudioController initialized (player: {self.player_cmd}, dir: {self.sound_dir})")
+
+    def _detect_player(self):
+        for cmd in ["mpg123", "mpg321", "afplay", "ffplay", "cvlc"]:
+            if shutil.which(cmd):
+                return cmd
+        return "mock"
+
+    def _find_sound_dir(self, custom_dir=None):
+        candidates = []
+        if custom_dir:
+            candidates.append(Path(custom_dir))
+        candidates.append(Path(__file__).resolve().parent / "sound")
+        candidates.append(Path("/home/pi/miraculis/sound"))
+        candidates.append(Path.home() / "miraculis" / "sound")
+        candidates.append(Path("sound"))
+
+        for c in candidates:
+            if c.exists() and (c / "01_coin.mp3").exists():
+                return c
+        return candidates[0]
+
+    def stop(self):
+        """Immediately interrupts and terminates any currently playing audio."""
+        with self.lock:
+            if self.current_process and self.current_process.poll() is None:
+                try:
+                    self.current_process.terminate()
+                    self.current_process.wait(timeout=0.2)
+                except Exception:
+                    try:
+                        self.current_process.kill()
+                    except Exception:
+                        pass
+                self.current_process = None
+
+    def play(self, sound_key):
+        """
+        Immediately interrupts previous audio and starts the new sound for the active state.
+        """
+        self.stop()
+
+        filename = self.SOUND_FILES.get(sound_key)
+        if not filename:
+            logger.warning(f"Unknown sound key: {sound_key}")
+            return
+
+        sound_path = self.sound_dir / filename
+        if not sound_path.exists():
+            alt_path = Path("/home/pi/miraculis/sound") / filename
+            if alt_path.exists():
+                sound_path = alt_path
+            else:
+                logger.warning(f"Audio file not found: {sound_path}")
+                return
+
+        logger.info(f"[AUDIO] State transition -> playing '{sound_key}' ({sound_path.name})")
+
+        if self.player_cmd == "mock":
+            logger.info(f"[SIMULATION] Audio player not found. Simulating {filename}")
+            return
+
+        cmd = [self.player_cmd]
+        if self.player_cmd in ("mpg123", "mpg321"):
+            cmd.extend(["-q", str(sound_path)])
+        elif self.player_cmd == "afplay":
+            cmd.append(str(sound_path))
+        elif self.player_cmd == "ffplay":
+            cmd.extend(["-nodisp", "-autoexit", "-loglevel", "quiet", str(sound_path)])
+        elif self.player_cmd == "cvlc":
+            cmd.extend(["--play-and-exit", "-q", str(sound_path)])
+        else:
+            cmd.append(str(sound_path))
+
+        with self.lock:
+            try:
+                self.current_process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
+                )
+            except Exception as e:
+                logger.warning(f"Failed to play audio {filename}: {e}")
+
+
+# ---------------------------------------------------------
 # Camera Controller (Sony IMX219 / FNK0056B)
 # ---------------------------------------------------------
 class CameraController:
@@ -899,6 +1008,7 @@ class PhotoboothApp:
         self.camera = CameraController()
         self.screen_gen = ScreenGenerator(width=self.width, height=self.height, trigger_mode=self.trigger_mode)
         self.printer = ThermalPrinter()
+        self.audio = AudioController()
         self.is_busy = False
         self.lock = threading.Lock()
         self.running = True
@@ -911,6 +1021,7 @@ class PhotoboothApp:
     def _handle_exit(self, signum=None, frame=None):
         logger.info("Shutdown signal received. Cleaning up...")
         self.running = False
+        self.audio.stop()
         self.display.kill_fbi()
         restore_terminal()
         sys.exit(0)
@@ -940,12 +1051,17 @@ class PhotoboothApp:
             self.is_busy = True
             logger.info(f">>> STARTING PHOTOBOOTH CYCLE ({self.trigger_mode.upper()} TRIGGERED) <<<")
 
+            # 1. State: Coin inserted or Button pressed -> play 01_coin.mp3
+            self.audio.play("coin")
+            time.sleep(1.0) # Brief delay so the coin/insert chime is heard before countdown
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = f"{timestamp}.jpeg"
             download_url = f"{BASE_DOWNLOAD_URL}/{filename}"
 
-            # Step 1: Capture Photo to Local and USB
+            # Step 1: Camera countdown & capture -> immediately interrupt coin and play 02_countdown.mp3
             logger.info("Step 1: Capturing photo...")
+            self.audio.play("countdown")
             photo_path = save_captured_photo(self.camera, filename)
 
             # Trigger automatic FTP/FTPS upload in background immediately
@@ -955,12 +1071,14 @@ class PhotoboothApp:
                 daemon=True
             ).start()
 
-            # Step 2: Show photo on LCD through fbi for 15 seconds
+            # Step 2: Photo displayed on LCD -> immediately interrupt countdown and play 03_on_photo.mp3
             logger.info(f"Step 2: Displaying photo for {PHOTO_DISPLAY_SECONDS} seconds...")
+            self.audio.play("on_photo")
             self.display.show(photo_path, blocking_seconds=PHOTO_DISPLAY_SECONDS)
 
-            # Step 3: Photo disappears from LCD
+            # Step 3: Photo disappears from LCD -> immediately stop on_photo audio
             logger.info("Step 3: Removing photo from LCD screen...")
+            self.audio.stop()
             self.display.clear()
 
             # Step 4: Create QR-code and show on LCD for 15 seconds
@@ -999,6 +1117,7 @@ class PhotoboothApp:
         except Exception as e:
             logger.exception(f"Error during photobooth cycle: {e}")
         finally:
+            self.audio.stop()
             self.is_busy = False
             self.lock.release()
             restore_terminal()
