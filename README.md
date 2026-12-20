@@ -63,13 +63,16 @@ Il connettore a 4 fili della gettoniera va collegato così:
   - Può essere eseguito manualmente o come servizio autonomo in background (`--daemon`).
 * **Credenziali**: Salvare in sicurezza nel file `ftp_config.env` (protetto con permessi 600).
 
-### 6. Effetti Sonori di Stato (Audio)
+### 6. Effetti Sonori di Stato (Uscita Jack 3.5mm)
 I file audio si trovano nella cartella `/home/pi/miraculis/sound/` e scandiscono gli stati del photobooth:
 * 🪙 **`01_coin.mp3`**: Viene riprodotto non appena si preme il pulsante o si inserisce il gettone.
 * ⏱️ **`02_countdown.mp3`**: Viene riprodotto mentre la fotocamera prepara e scatta la foto (interrompendo immediatamente `01_coin.mp3`).
 * 🖼️ **`03_on_photo.mp3`**: Viene riprodotto quando la foto compare a schermo (interrompendo immediatamente `02_countdown.mp3`).
 * ⏹️ **Interruzione automatica**: Non appena la foto scompare dallo schermo (dopo 15s), `03_on_photo.mp3` viene interrotto all'istante senza attendere la fine del brano.
-* *Player audio*: Lo script utilizza `mpg123` su Raspberry Pi/Linux (installato automaticamente da `setup.sh`), garantendo riproduzione e interruzione asincrona istantanea a bassissima latenza.
+* 🎧 **Uscita Jack 3.5mm Forzata**:
+  - L'audio viene indirizzato specificamente all'uscita analogica **Jack 3.5mm** (`hw:Headphones`) tramite ALSA, ignorando l'audio HDMI.
+  - All'avvio, il volume del jack cuffie viene automaticamente impostato al 100% e smutato (`amixer -c Headphones set Headphone 100% unmute`).
+  - *Nota*: Assicurati che `/boot/firmware/config.txt` contenga `dtparam=audio=on` (abilitato di default su Raspberry Pi OS).
 
 ### 7. Stampante Termica USB (Opzionale - Versione 2)
 * Collegata via cavo USB (riconosciuta automaticamente come `/dev/usb/lp0`).

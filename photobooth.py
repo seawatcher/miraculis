@@ -514,7 +514,52 @@ class AudioController:
         self.lock = threading.Lock()
         self.player_cmd = self._detect_player()
         self.sound_dir = self._find_sound_dir(sound_dir)
-        logger.info(f"AudioController initialized (player: {self.player_cmd}, dir: {self.sound_dir})")
+        self.alsa_device = self._detect_alsa_jack_device()
+        self._init_audio_hardware()
+        logger.info(f"AudioController initialized (player: {self.player_cmd}, jack device: {self.alsa_device}, dir: {self.sound_dir})")
+
+    def _detect_alsa_jack_device(self):
+        """
+        Identifies the ALSA device string for the 3.5mm analog audio jack.
+        On Raspberry Pi 4, the 3.5mm headphone jack is typically 'hw:Headphones'.
+        Can be overridden via AUDIO_DEVICE environment variable.
+        """
+        env_dev = os.environ.get("AUDIO_DEVICE")
+        if env_dev:
+            return env_dev
+
+        if not sys.platform.startswith("linux") or not os.path.exists("/proc/asound/cards"):
+            return None
+
+        try:
+            with open("/proc/asound/cards", "r") as f:
+                content = f.read()
+                if "Headphones" in content:
+                    return "hw:Headphones"
+                for line in content.splitlines():
+                    if any(kw in line.lower() for kw in ["headphone", "bcm2835", "analog"]):
+                        parts = line.strip().split()
+                        if parts and parts[0].isdigit():
+                            return f"hw:{parts[0]},0"
+        except Exception:
+            pass
+
+        return "hw:Headphones"
+
+    def _init_audio_hardware(self):
+        """Forces audio routing to 3.5mm jack and un-mutes/maximizes volume on Raspberry Pi."""
+        if not sys.platform.startswith("linux"):
+            return
+
+        try:
+            # Route audio to 3.5mm analog jack (numid=3: 0=auto, 1=jack, 2=hdmi)
+            subprocess.run(["amixer", "cset", "numid=3", "1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Unmute and set volume to 100% on Headphones sound card
+            subprocess.run(["amixer", "-c", "Headphones", "set", "Headphone", "100%", "unmute"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["amixer", "set", "Master", "100%", "unmute"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["amixer", "set", "PCM", "100%", "unmute"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            logger.debug(f"Audio hardware initialization note: {e}")
 
     def _detect_player(self):
         for cmd in ["mpg123", "mpg321", "afplay", "ffplay", "cvlc"]:
@@ -552,7 +597,8 @@ class AudioController:
 
     def play(self, sound_key):
         """
-        Immediately interrupts previous audio and starts the new sound for the active state.
+        Immediately interrupts previous audio and starts the new sound for the active state,
+        routing output through the 3.5mm audio jack.
         """
         self.stop()
 
@@ -570,7 +616,7 @@ class AudioController:
                 logger.warning(f"Audio file not found: {sound_path}")
                 return
 
-        logger.info(f"[AUDIO] State transition -> playing '{sound_key}' ({sound_path.name})")
+        logger.info(f"[AUDIO] State transition -> playing '{sound_key}' ({sound_path.name}) via 3.5mm jack")
 
         if self.player_cmd == "mock":
             logger.info(f"[SIMULATION] Audio player not found. Simulating {filename}")
@@ -578,7 +624,11 @@ class AudioController:
 
         cmd = [self.player_cmd]
         if self.player_cmd in ("mpg123", "mpg321"):
-            cmd.extend(["-q", str(sound_path)])
+            cmd.append("-q")
+            # Force output to 3.5mm jack via ALSA on Linux
+            if self.alsa_device:
+                cmd.extend(["-o", "alsa", "-a", self.alsa_device])
+            cmd.append(str(sound_path))
         elif self.player_cmd == "afplay":
             cmd.append(str(sound_path))
         elif self.player_cmd == "ffplay":

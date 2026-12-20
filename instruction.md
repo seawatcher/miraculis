@@ -271,3 +271,46 @@ home/pi/miraculis/sound/02_countdown.mp3
 Quando la foto compare a schermo si deve sentire l'audio
 home/pi/miraculis/sound/03_on_photo.mp3
 l'audio si interrompe e cambia quando cambia lo stato (l'audio non deve terminare)
+
+
+
+Completed 3.5mm Jack Audio Output Routing:
+  Completed 3.5mm headphone jack audio routing and ALSA volume
+  configuration.
+
+
+✦ L'uscita audio è stata configurata per essere indirizzata direttamente al Jack
+  audio da 3.5mm del Raspberry Pi 4:
+
+  ---
+
+  🎧 Configurazione Uscita Jack 3.5mm
+
+   1. Routing Diretto ALSA (hw:Headphones):
+      - AudioController rileva automaticamente la scheda audio analogica del
+        Raspberry Pi (/proc/asound/cards) e indirizza lo stream di mpg123
+        direttamente alla scheda Headphones (-o alsa -a hw:Headphones),
+        bypassando l'audio HDMI.
+      - Può essere personalizzato via variabile d'ambiente (es.
+        AUDIO_DEVICE=hw:Headphones).
+
+   2. Smutamento e Volume 100% all'Avvio:
+      - All'avvio dell'applicazione vengono eseguiti automaticamente i comandi
+        di mixer ALSA (amixer) per:
+        - Forzare la destinazione audio sull'uscita jack analogica (amixer cset
+          numid=3 1).
+        - Togliere il muto e impostare il volume delle cuffie al 100% (amixer -c
+          Headphones set Headphone 100% unmute).
+
+   3. Script di Setup (setup.sh):
+      - Aggiunto il pacchetto di sistema alsa-utils e la configurazione iniziale
+        dei volumi analogici.
+
+  ---
+
+  💡 Nota Hardware sul Raspberry Pi
+  Assicurati che nel file /boot/firmware/config.txt (o /boot/config.txt) sia
+  presente la voce:
+   1 dtparam=audio=on
+  (È già attiva di default su Raspberry Pi OS; permette al kernel di
+  inizializzare l'uscita analogica del jack 3.5mm).

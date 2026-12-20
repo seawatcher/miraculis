@@ -24,6 +24,7 @@ apt-get update
 apt-get install -y \
     fbi \
     mpg123 \
+    alsa-utils \
     python3 \
     python3-pip \
     python3-pil \
@@ -47,10 +48,7 @@ apt-get install -y python3-picamera2 || true
 echo "[+] Installing Python dependencies..."
 pip3 install -r requirements.txt --break-system-packages 2>/dev/null || pip3 install -r requirements.txt
 
-# Ensure mount point for external USB exists and has proper permissions
-echo "[+] Setting up USB mount directory /mnt/usb..."
-mkdir -p /mnt/usb
-chmod 777 /mnt/usb
+
 
 # Grant user permissions for framebuffer, tty, camera and thermal printer
 echo "[+] Adding $CURRENT_USER to video, tty, audio, and dialout/lp groups..."
@@ -58,6 +56,11 @@ usermod -a -G video,tty,audio,dialout,lp "$CURRENT_USER" || true
 
 # Ensure framebuffer devices (/dev/fb0, /dev/fb1 for GPIO LCD HAT) and /dev/tty1 are accessible
 chmod 666 /dev/fb0 /dev/fb1 2>/dev/null || true
+
+# Force audio output to 3.5mm jack and set volume to 100%
+echo "[+] Configuring audio output to 3.5mm jack..."
+amixer cset numid=3 1 2>/dev/null || true
+amixer -c Headphones set Headphone 100% unmute 2>/dev/null || true
 
 echo "=========================================================="
 echo "[+] Installation complete!"
