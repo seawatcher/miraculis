@@ -289,6 +289,40 @@ def generate_lucky_numbers():
     return sorted(random.sample(range(1, 91), 3))
 
 
+def get_random_image():
+    """
+    Selects a random image from the images/ directory.
+    Falls back gracefully if directory is empty or missing.
+    """
+    candidates = [
+        Path(__file__).resolve().parent / "images",
+        Path("/home/pi/miraculis/images"),
+        Path.home() / "miraculis" / "images",
+        Path("images")
+    ]
+    img_dir = None
+    for c in candidates:
+        if c.exists() and c.is_dir():
+            img_dir = c
+            break
+
+    if not img_dir:
+        return None
+
+    extensions = ("*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp")
+    files = []
+    for ext in extensions:
+        files.extend(list(img_dir.glob(ext)))
+        files.extend(list(img_dir.glob(ext.upper())))
+
+    if not files:
+        return None
+
+    chosen = random.choice(files)
+    logger.info(f"Selected random image: {chosen.name} (from {len(files)} available)")
+    return str(chosen)
+
+
 # ---------------------------------------------------------
 # Direct Framebuffer Renderer (Pure Python / NumPy)
 # ---------------------------------------------------------
@@ -495,10 +529,12 @@ class LCDDisplay:
 # ---------------------------------------------------------
 class AudioController:
     """
-    Controls non-blocking audio playback for the 3 photobooth states:
+    Controls non-blocking audio playback for the photobooth states:
     1) 'coin': sound/01_coin.mp3 (when button is pressed or coin inserted)
     2) 'countdown': sound/02_countdown.mp3 (while camera is capturing the photo)
     3) 'on_photo': sound/03_on_photo.mp3 (when the photo appears on screen)
+    4) 'diabolik': sound/04_diabolik.mp3 (in loop while random image from images/ is displayed)
+    5) 'lucky': sound/05_lucky.mp3 (in loop when lucky numbers appear, until next button/coin)
 
     State transitions immediately interrupt the previous audio without waiting
     for it to end naturally.
@@ -506,11 +542,15 @@ class AudioController:
     SOUND_FILES = {
         "coin": "01_coin.mp3",
         "countdown": "02_countdown.mp3",
-        "on_photo": "03_on_photo.mp3"
+        "on_photo": "03_on_photo.mp3",
+        "diabolik": "04_diabolik.mp3",
+        "lucky": "05_lucky.mp3"
     }
 
     def __init__(self, sound_dir=None):
         self.current_process = None
+        self.loop_thread = None
+        self.is_looping = False
         self.lock = threading.Lock()
         self.player_cmd = self._detect_player()
         self.sound_dir = self._find_sound_dir(sound_dir)
@@ -582,7 +622,8 @@ class AudioController:
         return candidates[0]
 
     def stop(self):
-        """Immediately interrupts and terminates any currently playing audio."""
+        """Immediately interrupts and terminates any currently playing audio (single or loop)."""
+        self.is_looping = False
         with self.lock:
             if self.current_process and self.current_process.poll() is None:
                 try:
@@ -595,10 +636,15 @@ class AudioController:
                         pass
                 self.current_process = None
 
-    def play(self, sound_key):
+        if self.loop_thread and self.loop_thread.is_alive() and threading.current_thread() != self.loop_thread:
+            self.loop_thread.join(timeout=0.3)
+        self.loop_thread = None
+
+    def play(self, sound_key, loop=False):
         """
         Immediately interrupts previous audio and starts the new sound for the active state,
         routing output through the 3.5mm audio jack.
+        If loop=True, loops continuously until stop() or next play() is called.
         """
         self.stop()
 
@@ -616,7 +662,8 @@ class AudioController:
                 logger.warning(f"Audio file not found: {sound_path}")
                 return
 
-        logger.info(f"[AUDIO] State transition -> playing '{sound_key}' ({sound_path.name}) via 3.5mm jack")
+        loop_tag = " [LOOP]" if loop else ""
+        logger.info(f"[AUDIO] State transition -> playing '{sound_key}' ({sound_path.name}){loop_tag} via 3.5mm jack")
 
         if self.player_cmd == "mock":
             logger.info(f"[SIMULATION] Audio player not found. Simulating {filename}")
@@ -625,28 +672,74 @@ class AudioController:
         cmd = [self.player_cmd]
         if self.player_cmd in ("mpg123", "mpg321"):
             cmd.append("-q")
-            # Force output to 3.5mm jack via ALSA on Linux
+            if loop:
+                cmd.extend(["--loop", "-1"])
             if self.alsa_device:
                 cmd.extend(["-o", "alsa", "-a", self.alsa_device])
             cmd.append(str(sound_path))
-        elif self.player_cmd == "afplay":
+
+            with self.lock:
+                try:
+                    self.current_process = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to play audio {filename}: {e}")
+            return
+
+        # Fallback players without native infinite loop
+        if self.player_cmd == "afplay":
             cmd.append(str(sound_path))
         elif self.player_cmd == "ffplay":
-            cmd.extend(["-nodisp", "-autoexit", "-loglevel", "quiet", str(sound_path)])
+            cmd.extend(["-nodisp", "-loglevel", "quiet"])
+            if loop:
+                cmd.extend(["-loop", "0"])
+            else:
+                cmd.append("-autoexit")
+            cmd.append(str(sound_path))
         elif self.player_cmd == "cvlc":
-            cmd.extend(["--play-and-exit", "-q", str(sound_path)])
+            if loop:
+                cmd.append("--loop")
+            else:
+                cmd.append("--play-and-exit")
+            cmd.extend(["-q", str(sound_path)])
         else:
             cmd.append(str(sound_path))
 
-        with self.lock:
-            try:
-                self.current_process = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
-                )
-            except Exception as e:
-                logger.warning(f"Failed to play audio {filename}: {e}")
+        if loop:
+            self.is_looping = True
+            def _loop_runner():
+                while self.is_looping:
+                    with self.lock:
+                        if not self.is_looping:
+                            break
+                        try:
+                            self.current_process = subprocess.Popen(
+                                cmd,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL
+                            )
+                        except Exception as e:
+                            logger.warning(f"Loop launch error: {e}")
+                            break
+                    if self.current_process:
+                        self.current_process.wait()
+                    time.sleep(0.05)
+
+            self.loop_thread = threading.Thread(target=_loop_runner, daemon=True)
+            self.loop_thread.start()
+        else:
+            with self.lock:
+                try:
+                    self.current_process = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to play audio {filename}: {e}")
 
 
 # ---------------------------------------------------------
@@ -1126,31 +1219,42 @@ class PhotoboothApp:
             self.audio.play("on_photo")
             self.display.show(photo_path, blocking_seconds=PHOTO_DISPLAY_SECONDS)
 
-            # Step 3: Photo disappears from LCD -> immediately stop on_photo audio
+            # Step 3: Photo disappears from LCD -> immediately interrupt on_photo audio
             logger.info("Step 3: Removing photo from LCD screen...")
             self.audio.stop()
             self.display.clear()
 
-            # Step 4: Create QR-code and show on LCD for 15 seconds
-            logger.info(f"Step 4: Generating and showing QR code for {QR_DISPLAY_SECONDS} seconds...")
-            qr_screen_path = os.path.join(CACHE_DIR, f"qr_{timestamp}.png")
-            self.screen_gen.generate_qr_screen(download_url, qr_screen_path)
-
+            # Pre-generate 3 lucky numbers for both thermal printer and display
             lucky_numbers = self.generate_lucky_numbers()
 
-            # Version 2 Thermal Printer trigger (concurrent with QR display)
+            # Version 2 Thermal Printer trigger (concurrent with random image display)
+            # The QR-code and lucky numbers are printed on the thermal receipt here!
             threading.Thread(
                 target=self.printer.print_ticket,
                 args=(datetime.now().strftime("%d/%m/%Y %H:%M:%S"), download_url, lucky_numbers),
                 daemon=True
             ).start()
 
-            self.display.show(qr_screen_path, blocking_seconds=QR_DISPLAY_SECONDS)
+            # Step 4: Display random image from images/ for 15 seconds with 04_diabolik.mp3 in loop
+            # (QR-code is NOT shown on screen, but printed on the thermal receipt)
+            logger.info("Step 4: Displaying random image from images/ for 15 seconds with 04_diabolik in loop...")
+            random_img = get_random_image()
+            if not random_img:
+                logger.warning("No images found in images/. Using fallback screen.")
+                random_img = os.path.join(CACHE_DIR, "fallback_random.png")
+                self.screen_gen.generate_numbers_screen(lucky_numbers, random_img)
 
-            # Step 5: Show 3 random numbers (1-90) and keep until next button press
-            logger.info(f"Step 5: Showing lucky numbers {lucky_numbers} and WAITING for next press...")
+            # Play sound/04_diabolik.mp3 in loop while random image is shown
+            self.audio.play("diabolik", loop=True)
+            self.display.show(random_img, blocking_seconds=15)
+
+            # Step 5: After 15 seconds, show 3 lucky numbers and play sound/05_lucky.mp3 in loop
+            logger.info(f"Step 5: Showing lucky numbers {lucky_numbers} with 05_lucky in loop...")
             numbers_screen_path = os.path.join(CACHE_DIR, f"numbers_{timestamp}.png")
             self.screen_gen.generate_numbers_screen(lucky_numbers, numbers_screen_path)
+
+            # Immediately interrupt 04_diabolik and start 05_lucky in loop
+            self.audio.play("lucky", loop=True)
             self.display.show(numbers_screen_path, blocking_seconds=None)
 
             # Ensure button is physically released so holding it doesn't re-trigger
@@ -1162,12 +1266,12 @@ class PhotoboothApp:
                 except Exception:
                     pass
 
-            logger.info(">>> CYCLE COMPLETE. WAITING ON LUCKY NUMBERS UNTIL NEXT COIN/BUTTON <<<")
+            logger.info(">>> CYCLE COMPLETE. WAITING ON LUCKY NUMBERS WITH 05_LUCKY IN LOOP <<<")
 
         except Exception as e:
             logger.exception(f"Error during photobooth cycle: {e}")
-        finally:
             self.audio.stop()
+        finally:
             self.is_busy = False
             self.lock.release()
             restore_terminal()
@@ -1179,6 +1283,8 @@ class PhotoboothApp:
         initial_screen = os.path.join(CACHE_DIR, "standby_numbers.png")
         self.screen_gen.generate_numbers_screen(initial_numbers, initial_screen)
         self.display.show(initial_screen, blocking_seconds=None)
+        # Start sound/05_lucky.mp3 in loop during standby
+        self.audio.play("lucky", loop=True)
 
         # Launch background sync worker to sync any pending offline photos when network appears
         def _sync_worker():

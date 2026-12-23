@@ -236,25 +236,29 @@ Sequenza:
 -> Insert Coin (1 euro) -> **audio 1** -> effetto
 -> Sul monitor appare la scritta "Ora premi il pedale" (il pedale della batteria alla base della machina). *Quando premi fa già casino da solo*.
 -> Il pedale colpisce un bottone che manda allo script il segnale di partire.
--> La camera scatta una foto -> **audio 2**-> effetto
+-> Luci vorticose 
+-> La camera scatta una foto -> **audio 2**-> sound/01_*
+-> stop luci, rimane un piglio lampeggiante
 La foto compare a monitor per 15 secondi.
--> **audio 3** -> casuale tra 10 scelte audio da decidere
--> la foto scompare->**audio 4**: Ascoltiamo una sentenza oracolare audio (da library preregistrata) mentre sul monitor compare un'immagine random tra queste:
-	1) una carta dei tarocchi
-	2) un santino
-	3) la copertina di un numero di Diabolik
-	4) foto d'epoca di pornoattrici seminude
-	5) altro
+-> Sulla foto **audio 3** -> casuale tra 10 scelte audio da caricare
+-> la foto scompare
+->**audio 4**: 
+Ascoltiamo una sentenza oracolare audio (da library preregistrata) mentre sul monitor compare una copertina random di un numero di Diabolik (casuale da images/*)
+	
 
--> A seguire i tre numeri fortunati (random) -> **audio 5** -> random 
+-> A seguire i tre numeri fortunati (random) 
+-> su cui l'audio è **audio 5** -> random tra
 	a) musica religiosa da processione 
 	b) campane buddhiste 
 	c) canto africano
-l'ultimo step della sequenza rimane a video sino alla successiva richiesta (insert coin) quindi può esserci un audio a tempo (dopo 3 minuti) di una voce che recita: 
-"Ohhhh. Mi sono rotta di aspettare… io sono *un pezzo* della Machina processionum et miraculorummmmm!"
+l'ultimo step della sequenza rimane a video circa 20 secondi.
+POi,  sino alla successiva richiesta (insert coin), l'intervallo di Le Couperin.
+ 
+ Dopo 5 min di intervallo parte sigla  "Machina pro processionis et miraculis" (da realizzare-)
 	
--> "Aaaaameeen!"
 
+Rivedere e adattare il loop attuale passando qr-code alla stampa:
+stampa: numeri fortunati, qr.code foto
 
 Manca la stampante
 
@@ -314,3 +318,29 @@ Completed 3.5mm Jack Audio Output Routing:
    1 dtparam=audio=on
   (È già attiva di default su Raspberry Pi OS; permette al kernel di
   inizializzare l'uscita analogica del jack 3.5mm).
+
+
+🎬 Nuovo Flusso del Photobooth
+
+   1. Inserimento Gettone / Pressione Bottone:
+      - Viene riprodotto sound/01_coin.mp3 (interrompendo il loop di standby).
+
+   2. Scatto Fotocamera (Countdown):
+      - 01_coin.mp3 si interrompe subito e parte sound/02_countdown.mp3 mentre la camera prepara e scatta la foto.
+      - L'upload FTPS verso il server si avvia in background.
+
+   3. Foto a Schermo (15 secondi):
+      - 02_countdown.mp3 si interrompe subito e parte sound/03_on_photo.mp3 per tutti i 15 secondi di anteprima della foto.
+
+   4. Immagine Casuale da images/* (15 secondi):
+      - Nessun QR-Code a schermo: il QR-Code viene stampato unicamente sullo scontrino termico insieme ai numeri fortunati.
+      - Al suo posto, lo schermo mostra per 15 secondi un'immagine casuale selezionata dalla cartella images/ (fumetti Diabolik).
+      - Mentre l'immagine è visibile, viene riprodotto in loop continuo l'audio:
+
+   1      sound/04_diabolik.mp3
+
+   5. Numeri Fortunati & Standby:
+      - Trascorsi i 15 secondi, 04_diabolik.mp3 si interrompe all'istante.
+      - Compaiono a schermo i 3 numeri fortunati e parte in loop continuo l'audio:
+   1      sound/05_lucky.mp3
+      - Il loop di 05_lucky.mp3 rimane attivo a schermo fino al gettone successivo, che lo interromperà per ripartire dal punto 1!

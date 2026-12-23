@@ -6,15 +6,13 @@ Photobooth interattivo per **Raspberry Pi 4** con modulo fotocamera **FNK0056B (
 
 ## 📸 Funzionamento del Sistema
 
-Quando il pulsante (collegato al pin GPIO 17 e GND) viene premuto:
+All'avvio e ad ogni ciclo (pressione del pulsante su GPIO 27 o inserimento gettone nello slot):
 
-1. **Scatto Foto**: La fotocamera IMX219 scatta una foto ad alta risoluzione (1920x1080) e la salva sulla chiavetta USB in `/mnt/usb/<TIMESTAMP>.jpeg`.
-2. **Anteprima Foto (15 sec)**: La foto scattata viene mostrata a tutto schermo sull'LCD HAT tramite `fbi` per **15 secondi**.
-3. **Scomparsa Foto**: La foto scompare dallo schermo LCD.
-4. **Schermata QR Code (15 sec)**: Viene generato e visualizzato per **15 secondi** un QR code elegante e ottimizzato per la risoluzione dell'LCD (es. 480x320 o 320x240) per consentire agli utenti di scaricare la foto direttamente dallo smartphone all'indirizzo:  
-   `https://www.federicogiangrandi.com/arcade/<TIMESTAMP>.jpeg`  
-   *(Se una stampante termica USB è collegata, viene contestualmente stampato lo scontrino ricordo con QR code e numeri).*
-5. **Numeri Fortunati (1 - 90)**: L'LCD mostra **3 numeri casuali compresi tra 1 e 90** (in stile lotteria/arcade) e li mantiene a schermo fino alla successiva pressione del pulsante.
+1. **Inserimento Gettone / Pressione Bottone**: Si avvia subito l'audio `sound/01_coin.mp3`.
+2. **Scatto Foto (Countdown)**: La fotocamera prepara e scatta la foto ad alta risoluzione (1920x1080) e la salva sulla chiavetta USB (o in `/home/pi/photoboot` se offline). Mentre scatta, `01_coin` si interrompe e viene riprodotto `sound/02_countdown.mp3`. Contestualmente parte l'upload FTPS in background.
+3. **Anteprima Foto (15 sec)**: La foto scattata compare a tutto schermo sul monitor per **15 secondi**. `02_countdown` si interrompe e viene riprodotto `sound/03_on_photo.mp3`.
+4. **Immagine Casuale da `images/*` (15 sec)**: Trascorsi i 15s, la foto scompare e `03_on_photo` si interrompe. Viene mostrata a schermo per **15 secondi un'immagine casuale tratta dalla cartella `images/`** (fumetti/illustrazioni) e viene riprodotto in **loop continuo** l'audio `sound/04_diabolik.mp3`. *(Il QR code per scaricare la foto e i numeri fortunati vengono stampati contemporaneamente sullo scontrino termico)*.
+5. **Numeri Fortunati & Standby**: Trascorsi i 15s dell'immagine casuale, `04_diabolik` si interrompe. Lo schermo mostra i **3 numeri fortunati (1 - 90)** e parte in **loop continuo** l'audio `sound/05_lucky.mp3`, che resta attivo in standby fino al prossimo inserimento gettone/scatto!
 
 ---
 
@@ -64,11 +62,13 @@ Il connettore a 4 fili della gettoniera va collegato così:
 * **Credenziali**: Salvare in sicurezza nel file `ftp_config.env` (protetto con permessi 600).
 
 ### 6. Effetti Sonori di Stato (Uscita Jack 3.5mm)
-I file audio si trovano nella cartella `/home/pi/miraculis/sound/` e scandiscono gli stati del photobooth:
+I file audio si trovano nella cartella `/home/pi/miraculis/sound/` e scandiscono con precisione gli stati del photobooth:
 * 🪙 **`01_coin.mp3`**: Viene riprodotto non appena si preme il pulsante o si inserisce il gettone.
 * ⏱️ **`02_countdown.mp3`**: Viene riprodotto mentre la fotocamera prepara e scatta la foto (interrompendo immediatamente `01_coin.mp3`).
 * 🖼️ **`03_on_photo.mp3`**: Viene riprodotto quando la foto compare a schermo (interrompendo immediatamente `02_countdown.mp3`).
-* ⏹️ **Interruzione automatica**: Non appena la foto scompare dallo schermo (dopo 15s), `03_on_photo.mp3` viene interrotto all'istante senza attendere la fine del brano.
+* 🃏 **`04_diabolik.mp3` [LOOP]**: Viene riprodotto in **loop continuo** per 15 secondi mentre a schermo compare un'immagine casuale da `images/*` (interrompendo immediatamente `03_on_photo.mp3`).
+* 🎰 **`05_lucky.mp3` [LOOP]**: Viene riprodotto in **loop continuo** sui numeri fortunati e resta attivo in standby fino al prossimo inserimento gettone (interrompendo immediatamente `04_diabolik.mp3`).
+* ⏹️ **Interruzione Automatica Immediata**: Il passaggio da uno stato all'altro taglia all'istante l'audio precedente senza mai attendere la fine naturale del file MP3.
 * 🎧 **Uscita Jack 3.5mm Forzata**:
   - L'audio viene indirizzato specificamente all'uscita analogica **Jack 3.5mm** (`hw:Headphones`) tramite ALSA, ignorando l'audio HDMI.
   - All'avvio, il volume del jack cuffie viene automaticamente impostato al 100% e smutato (`amixer -c Headphones set Headphone 100% unmute`).

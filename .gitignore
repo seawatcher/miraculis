@@ -2,27 +2,19 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.DS_Store
 
 # Credentials and secrets
-
+*.env
+.ftp_credentials*
 
 # Cache and local temp files
-*.png
-*.jpeg
-*.jpg
+/tmp/
 .photobooth*
 .uploaded_ledger*
-.DS_Store
-# Secret files (added by Tokalator)
-.env*
-!.env.example
-*.pem
-*.key
-id_rsa*
-*.p12
-*.pfx
-credentials.json
-service-account*.json
-.npmrc
-.pypirc
-token.json
+
+# Do not ignore project assets
+!images/
+!images/*
+!sound/
+!sound/*

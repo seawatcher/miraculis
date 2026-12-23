@@ -18,6 +18,7 @@ from PIL import Image
 from photobooth import (
     ScreenGenerator,
     generate_lucky_numbers,
+    get_random_image,
     CameraController,
     AudioController,
     ThermalPrinter,
@@ -200,11 +201,12 @@ class TestPhotobooth(unittest.TestCase):
         self.assertIn(test_file, ledger)
 
     def test_audio_controller(self):
-        """Verify that AudioController finds sounds, plays and stops without error."""
+        """Verify that AudioController finds all 5 sounds, plays and stops without error."""
         audio = AudioController()
         self.assertTrue(audio.sound_dir.exists())
 
-        # Verify all 3 sound files exist
+        # Verify all 5 sound files exist
+        self.assertEqual(len(AudioController.SOUND_FILES), 5)
         for key, fname in AudioController.SOUND_FILES.items():
             fpath = audio.sound_dir / fname
             self.assertTrue(fpath.exists(), f"Missing sound file: {fpath}")
@@ -215,11 +217,18 @@ class TestPhotobooth(unittest.TestCase):
         audio.stop()
         self.assertIsNone(audio.current_process)
 
-        # Test rapid state transition (countdown -> on_photo -> stop)
-        audio.play("countdown")
-        audio.play("on_photo")
+        # Test looping audio (diabolik and lucky)
+        audio.play("diabolik", loop=True)
+        audio.play("lucky", loop=True)
         audio.stop()
         self.assertIsNone(audio.current_process)
+
+    def test_get_random_image(self):
+        """Verify that get_random_image selects an existing image from images/ directory."""
+        img_path = get_random_image()
+        self.assertIsNotNone(img_path)
+        self.assertTrue(os.path.exists(img_path))
+        self.assertTrue(any(img_path.lower().endswith(ext) for ext in [".jpg", ".jpeg", ".png", ".webp"]))
 
 
 if __name__ == "__main__":
